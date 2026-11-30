@@ -53,7 +53,7 @@
         <span id="status" class="status"></span>
         <div class="rail-actions">
           <button id="btnFilters" class="text only-mobile">filters</button>
-          <button id="btnSync" class="text" hidden>sync instagram</button>
+          <button id="btnSync" class="text" hidden>sync</button>
           <button id="btnImport" class="text">importeer</button>
           <button id="btnSettings" class="text">instellingen</button>
         </div>
@@ -158,6 +158,23 @@
           <button type="button" id="xSync" class="text">sync nu</button>
           <button type="button" id="xFull" class="text">alles opnieuw synchroniseren</button>
         </div>
+      </section>
+
+      <section class="needs-unlock">
+        <h3>YouTube</h3>
+        <p id="yStatus" class="dim small"></p>
+        <p class="dim small">Je gelikete video's komen binnen via de officiële YouTube-API. Daarvoor heb je eenmalig een eigen Google client-ID nodig; de stappen staan in de README. De sync opent een Google-inlogvenster en leest alleen mee (youtube.readonly).</p>
+        <label>Google client-ID<input id="yClient" class="line" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+        <div class="row">
+          <button type="button" id="ySave" class="text">bewaar</button>
+          <button type="button" id="ySync" class="solid">sync youtube</button>
+        </div>
+        <p id="yMsg" class="msg"></p>
+      </section>
+
+      <section class="needs-unlock">
+        <h3>TikTok</h3>
+        <p class="dim small">Vraag in de TikTok-app je gegevens aan: Profiel → menu → Instellingen en privacy → Account → Je gegevens downloaden, formaat JSON. Importeer het bestand daarna met importeer export. Je favorieten komen erin; TikTok-collecties zitten niet in de export. TikTok geeft geen thumbnails vrij, dus tegels tonen de TikTok-speler. Herhaal de export als je nieuwe favorieten wilt toevoegen.</p>
       </section>
 
       <section class="needs-unlock">

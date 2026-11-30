@@ -1,6 +1,6 @@
 # inspo: context voor Claude
 
-Persoonlijk dashboard waarmee Michiel (video-editor en animator) zijn opgeslagen Instagram-posts kan doorzoeken en bekijken.
+Persoonlijk dashboard waarmee Michiel (video-editor en animator) zijn opgeslagen Instagram-posts, gelikete YouTube-video's en TikTok-favorieten kan doorzoeken en bekijken.
 Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publiek), branch `main`. Gebruiker-docs staan in `README.md`.
 
 ## Hosting
@@ -19,15 +19,17 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
   - Bij een conflict (409/422) wordt eerst samengevoegd met `mergeInto()` en daarna opnieuw geprobeerd.
   - De sync commit thumbnails en `data.enc` samen in één commit via de Git Data API (`ghCommitFiles`, batches van 40).
   - Alle schrijfacties naar GitHub lopen via `ghLocked()`, zodat ze nooit tegelijk lopen.
-- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`.
+- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels).
+- Alles in `localStorage` is per browser én per origin: localhost:8765 en de live site hebben elk een eigen token en cache. De database en thumbnails zelf staan in de repo en zijn op elk apparaat gelijk, inclusief `syncedAt`. Syncen kan alleen in een desktopbrowser met de extensie; op mobiel alleen kijken (en met token tags/notities opslaan).
 
 ## Datamodel (ontsleuteld)
 ```js
-db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt }
+db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt }
 Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collections: [], tags: [], note,
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
          audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, cv /* versie kleuranalyse */,
-         ai /* {f: soort, t: techniek, m: sfeer, l: licht, s: onderwerp} */, aiv /* versie AI-labels */ }
+         ai /* {f: soort, t: techniek, m: sfeer, l: licht, s: onderwerp} */, aiv /* versie AI-labels */,
+         src /* ontbreekt = Instagram, 'yt' of 'tt' */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */ }
 ```
 `editedAt` bepaalt bij het samenvoegen wiens tags, notitie of `hidden` wint. De rest wordt aangevuld of samengevoegd.
 
@@ -39,6 +41,7 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 - **Sync** (`runSync`): eerst de saved-feed, dan elke collectie. Thumbnails worden **per pagina meteen** gemaakt en elke 40 gecommit (samen met `data.enc`). Onderbreken (herladen, stoppen) kost dus hooguit 40 thumbnails.
   - Een pagina telt als werk als er nieuwe posts, nieuwe collectie-koppelingen of ontbrekende thumbnails in staan. Een incrementele sync stopt bij de eerste pagina zonder werk, waardoor een onderbroken sync vanzelf verdergaat.
   - Posts die niet meer in de feed staan, worden daarna los opgevraagd via `media`, maximaal 120 per sync. Bij een 404 krijgen ze `gone`.
+  - **Volledige sync** (knop `#xFull` in instellingen) wist `syncedAt` en loopt daarna alles door. Alleen nodig als er iets lijkt te ontbreken.
   - `db.syncStartedAt` wordt gezet bij de start en verwijderd als de sync klaar is. `maybeAutoSync` hervat een onderbroken sync, en start elke 6 uur na `syncedAt`.
   - Mislukken 6 thumbnail-downloads achter elkaar, dan stopt de sync met een duidelijke fout. Die blijft staan in `sync.lastError`: rood linksonder en in de instellingen.
   - Tussen verzoeken aan Instagram zit een pauze van 1,4 tot 3 seconden (`politePause`).
@@ -62,6 +65,23 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
   - Niet getest met een echte sleutel, alleen met een nagebootste client.
 - **Voortgang**: `progress(frac, label)` toont een dunne balk bovenin (−1 = onbepaald). Wordt gebruikt bij import (uitpakken, verwerken, opslaan) en sync.
 - **Geschiedenis**: een collectie, tag of weergave doet `pushState` (`?c=…&t=…&m=index`), een geopende post voegt `#code` toe. De terugknop sluit de speler en gaat daarna naar de vorige collectie. `fromHistory` voorkomt dubbele stappen.
+
+## Bronnen: YouTube en TikTok (gebouwd 27 nov 2026)
+Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts hebben geen `src` en een kale shortcode als sleutel; YouTube is `yt:<videoId>`, TikTok `tt:<videoId>`. Alles wat Instagram-specifiek is (sync, `missingThumbs`, de `media`-restfase, de IG-embed, "zonder collectie") slaat posts met `src` over. `who(p)`, `postUrl(p)` en `ownerUrl(p)` regelen naam en links per bron. Filtergroep `b` (bron) verschijnt pas bij meer dan één bron.
+- **YouTube**: officiële Data API v3 met OAuth via Google Identity Services (`initTokenClient`, scope `youtube.readonly`). Het token blijft alleen in het geheugen. Michiel moet zelf een client-ID maken (stappen in README); die staat in `db.ytClient`.
+  - `syncYouTube`: `playlistItems?playlistId=LL` (like-datum = `snippet.publishedAt`), en bij 403/404 op de eerste pagina terugval op `videos?myRating=like`. Daarna `videos?part=contentDetails` voor de duur. Incrementeel: stopt bij de eerste pagina zonder nieuwe video's. Geen automatische sync, want het inlogvenster vraagt een klik.
+  - Short herkennen: oEmbed van `youtube.com/shorts/<id>` is staand (113x200). Alleen gecheckt voor video's ≤ 180 s.
+  - Ondertitels: `cc_load_policy=0` in de embed-URL is niet genoeg. `FrameMedia._noCaptions()` stuurt `unloadModule('captions')` bij onReady en bij elke start van afspelen. Getest: werkt.
+  - Thumbnails: `p.thumb = 'yt:<id>'` of `'yts:<id>'` (short). `thumbUrl` haalt dan `i.ytimg.com/vi/<id>/hqdefault.jpg` op (CORS open) en snijdt de zwarte balken eraf. Er gaat niets naar de repo. Kleur en AI-labels werken gewoon.
+  - `runAllSync` (knop linksonder): eerst YouTube-inloggen, want de pop-up moet direct na de klik; daarna de Instagram-sync als de extensie er is, dan YouTube.
+- **TikTok**: interne API is ondertekend (X-Bogus/X-Gnarly); die aanroepen is door de auto-mode classifier geblokkeerd als omzeiling. **Niet opnieuw proberen.** Route is de data-export: `parseTikTok` zoekt lijsten met "favorite" in de sleutel, met `Link` en `Date` (UTC). Likes (`Like List` → `ItemFavoriteList`) slaat hij over door alleen de directe ouder-key en de key zelf te testen. Niet het hele pad: de hoofdsectie van de echte export heet `Likes and Favorites`. Daardoor werd eerst alles overgeslagen. oEmbed van TikTok geeft geen thumbnail of auteur meer, dus TikToks hebben geen `thumb`.
+  - Tegel: de officiële `tiktok.com/player/v1/<id>` met `controls=0`, op 150% ingezoomd zodat logo en knoppen buiten beeld vallen (`mountTikTok`).
+- **Speler** (`FrameMedia`): een iframe-speler die zich voordoet als `<video>` (currentTime, duration, paused, muted, playbackRate, play/pause, events). Zo werken de tijdlijn, sneltoetsen en knoppen van `mountPlayer` ongewijzigd.
+  - YouTube: `youtube-nocookie.com/embed` met `enablejsapi=1&controls=0`, handdruk `{event:'listening'}` tot `onReady`, commando's als JSON-string, status uit `infoDelivery`. Getest: autoplay met geluid, j/k/l/m, snelheid, seek.
+  - TikTok: postMessage `{type, value, 'x-tiktok-player': true}`, events `onPlayerReady`, `onStateChange`, `onCurrentTime`, `onMute`, `onPlayerError`. Getest en werkt, maar pas nadat de cookiemelding in de TikTok-iframe is weggeklikt. Daarom: geen `onPlayerReady` binnen 5 s, dan klasse `native` (onze bediening weg, direct in de iframe klikken).
+  - Fout (insluiten verboden, video weg): `frameBlocked` toont "open in youtube/tiktok".
+  - YouTube toont bij pauze altijd zijn eigen overlay; niet te voorkomen.
+- Getest op 27 nov 2026 met nagebootste API-antwoorden en echte openbare video's (desktop en mobiel). Niet getest tegen Michiels echte Google-account of een echte TikTok-export; het exportformaat kan afwijken.
 
 ## Extensie (`extension/`, Chrome MV3, unpacked geladen)
 - `bridge.js`: content script op `inspo.michielmeilink.com` en `localhost:8765`, relayt naar de background.
@@ -89,14 +109,13 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 - Commits eindigen met `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Bekende beperkingen
+- Opgelost (30 nov 2026): nieuw opgeslagen posts kwamen in "zonder collectie". Oorzaak: Instagram zet een post die je aan een collectie toevoegt niet altijd bovenaan de collectie-feed, en de incrementele sync stopte na de eerste pagina zonder werk. Nu stopt een collectie pas vroeg als het lokale aantal posts gelijk is aan `collection_media_count` van Instagram.
 - Een tegel zonder thumbnail is een embed. Bij een staande reel met een liggende video blijven daar soms zwarte balken in zitten, of een "Watch on Instagram"-label. Na een volledige sync heeft elke post een echte thumbnail.
 - De embed-fallback heeft geen eigen tijdlijn. Video-URL's van Instagram verlopen; de speler haalt ze daarom elke keer vers op (met 20 minuten cache).
 - GitHub Pages bouwt bij elke commit opnieuw (zachte limiet van ongeveer 10 builds per uur). Data en thumbnails komen via de API en raw, dus daar heeft dat geen last van.
 
 ## Volgende wensen (nog niet gebouwd)
-Michiel wil later meer bronnen toevoegen. Zo is dat te doen:
-- **YouTube** (begin hiermee): de Data API met OAuth geeft eigen playlists en likes. *Later bekijken* zit niet in de API, maar wel in Google Takeout (CSV). Thumbnails zijn openbaar (`i.ytimg.com`). De IFrame Player API is volledig bestuurbaar, dus de eigen tijdlijn kan werken.
+- **YouTube**: *Later bekijken* zit niet in de API, wel in Google Takeout (CSV). Eigen playlists kunnen via `playlists?mine=true`.
 - **Vimeo**: een API voor likes en *Watch later*, met een bestuurbare speler.
-- **TikTok**: de data-export (JSON) bevat favoriete video's. Thumbnails via de openbare oEmbed. Afspelen alleen via de embed; de interne API is ondertekend en kwetsbaar.
 - **Behance**: de openbare API geeft geen nieuwe sleutels meer uit, dus moodboards alleen via de extensie in een ingelogde tab. Vooral beelden, dus een galerijweergave.
-- **Architectuur**: elke post krijgt een `source`-veld (`ig`, `yt`, `vm`, `tt`, `be`) en de sleutel wordt `source:id`, met een adapter per bron voor import, sync, thumbnail en speler. In de zijbalk komt een bronfilter. Tags, notities en de versleutelde thumbnails blijven gedeeld. Bestaande posts zonder `source` gelden als `ig`.
+- Nieuwe bronnen volgen hetzelfde patroon als YouTube en TikTok: `src` + `vid`, sleutel `src:id`, en een tak in `who`, `postUrl`, `ownerUrl`, `thumbUrl`, `mountEmbed` en `setupStage`.

@@ -1,6 +1,6 @@
 # inspo
 
-Dashboard voor opgeslagen Instagram-posts, op `inspo.michielmeilink.com` (GitHub Pages).
+Dashboard voor opgeslagen Instagram-posts, gelikete YouTube-video's en TikTok-favorieten, op `inspo.michielmeilink.com` (GitHub Pages).
 
 - Twee weergaven: *wall* (een naadloze wand van echte frames) en *index* (een tekstlijst met preview bij hover)
 - Collecties en tags in de zijbalk, zoeken op account, caption, tag en notitie (toets `/`)
@@ -44,7 +44,7 @@ De extensie in de map `extension/` doet drie dingen, in je eigen ingelogde brows
 2. Zet *Ontwikkelaarsmodus* aan (rechtsboven).
 3. Klik op *Uitgepakte extensie laden* en kies de map `extension` uit deze repo.
 4. Zorg dat je op instagram.com bent ingelogd in dezelfde Chrome.
-5. Open het dashboard en klik linksonder op **sync instagram**. De eerste sync duurt een tijdje (alle pagina's en ruim 1000 thumbnails). Daarna synct het dashboard automatisch als de vorige sync meer dan 6 uur geleden is.
+5. Open het dashboard en klik linksonder op **sync**. De eerste sync duurt een tijdje (alle pagina's en ruim 1000 thumbnails). Daarna synct het dashboard automatisch als de vorige sync meer dan 6 uur geleden is.
 
 De extensie wacht 1,5 tot 3 seconden tussen verzoeken aan Instagram. Krijg je een melding dat Instagram om pauze vraagt, wacht dan een uur.
 
@@ -52,12 +52,45 @@ De extensie wacht 1,5 tot 3 seconden tussen verzoeken aan Instagram. Krijg je ee
 
 **Carousels:** ↑ ↓ naar de vorige of volgende slide (zoals knippunten in Premiere en Resolve), `1` t/m `9` direct naar die slide. Je kunt ook links of rechts op het beeld klikken, of vegen op je telefoon.
 
+## YouTube (gelikete video's)
+
+De likes komen binnen via de officiële YouTube Data API. Daarvoor maak je eenmalig een eigen Google client-ID (ongeveer 10 minuten, gratis):
+
+1. Ga naar [console.cloud.google.com](https://console.cloud.google.com) en maak een nieuw project, bijvoorbeeld `inspo`.
+2. *APIs en services* → *Bibliotheek* → zoek **YouTube Data API v3** → *Inschakelen*.
+3. *Google Auth Platform* (of *OAuth-toestemmingsscherm*) → *Aan de slag*: appnaam `inspo`, je eigen e-mail, doelgroep **Extern**.
+4. Bij *Doelgroep* → *Testgebruikers* → voeg je eigen Google-account toe (het account waarmee je YouTube gebruikt).
+5. *Clients* → *Client maken* → type **Webapplicatie**. Bij *Geautoriseerde JavaScript-bronnen* zet je:
+   - `https://inspo.michielmeilink.com`
+   - `http://localhost:8765` (voor lokaal testen)
+
+   Een omleidings-URI is niet nodig.
+6. Kopieer de client-ID (eindigt op `.apps.googleusercontent.com`) en plak hem in het dashboard: instellingen → **YouTube** → *bewaar*. De ID wordt in je versleutelde data bewaard en geldt dus op al je apparaten.
+7. Klik op **sync youtube** (of linksonder op **sync**). Google opent een inlogvenster. Omdat de app niet door Google geverifieerd is, zie je een waarschuwing: kies *Doorgaan*. De app vraagt alleen leesrechten (`youtube.readonly`).
+
+Daarna haalt elke sync alleen nieuwe likes op. De sync start niet automatisch, omdat Google voor elk inlogvenster een klik van jou nodig heeft. Thumbnails komen rechtstreeks van YouTube. Shorts worden herkend en staand getoond.
+
+De speler is de officiële YouTube-speler met de eigen tijdlijn en dezelfde sneltoetsen als bij Instagram. Bij pauze toont YouTube altijd zijn eigen balk met titel en andere video's; dat is niet uit te zetten. Sommige video's mogen niet ingesloten worden (vaak muziekclips); die open je met *open in youtube*.
+
+## TikTok (favorieten)
+
+TikTok heeft geen openbare API voor favorieten. Daarom gaan ze via je TikTok-gegevens:
+
+1. In de TikTok-app: Profiel → menu (☰) → *Instellingen en privacy* → *Account* → *Je gegevens downloaden*.
+2. Kies formaat **JSON** en vraag het bestand aan. Het duurt een paar uur tot een paar dagen voordat het klaarstaat.
+3. Download het bestand en sleep het (zip of `user_data_tiktok.json`) op het dashboard, of gebruik *importeer*.
+
+Alleen je favorieten komen erin, je likes niet. TikTok-collecties zitten niet in de export; gebruik daarvoor tags. Wil je nieuwe favorieten toevoegen, vraag dan opnieuw een export aan en importeer die; dubbele posts worden overgeslagen.
+
+TikTok geeft geen thumbnails vrij. De tegels tonen daarom de officiële TikTok-speler, ingezoomd tot alleen het beeld. Kleuranalyse en AI-labels werken daardoor niet voor TikToks. De eerste keer kan TikTok in een tegel om cookies vragen; kies *Optionele cookies weigeren*, daarna verdwijnt de melding. Afspelen gebeurt met dezelfde tijdlijn en sneltoetsen. Reageert de TikTok-speler niet binnen 5 seconden, dan kun je direct in de TikTok-speler klikken.
+
 ## Zoeken en filteren
 
 - **Zoeken** (`/`): op account, caption, notitie, tags, collectie, kleur (`blauw`, `warm`, `zwart-wit`), muziek (`bonobo`) en AI-labels (`drone`, `moody`, `golden hour`). Elk woord moet voorkomen.
 - **Kleur**: je browser analyseert elke thumbnail zelf. In de zijbalk kies je een kleurvlak of toon. In de speler zie je het palet; klik op een kleur om de hexcode te kopiëren.
 - **Muziek**: komt mee met de sync. Klik op een artiest in de speler of in de zijbalk om alles met die muziek te zien. (Laad de extensie eerst opnieuw, versie 1.2.0.)
 - **AI-labels**: zet in instellingen je Claude API-sleutel en klik op *label posts*. Claude geeft per post labels voor soort, techniek, sfeer, licht en onderwerp. De kosten zijn ongeveer een halve cent per post; je krijgt eerst een schatting te zien. De thumbnails, accountnamen en captions gaan daarvoor naar Anthropic.
+- **Bron**: zodra je meer dan één bron hebt, kun je in de zijbalk filteren op instagram, youtube of tiktok. Je kunt ook zoeken op `youtube` of `tiktok`.
 - Filters stapelen: blauw + moody + drone geeft alleen posts die alle drie hebben. De actieve filters staan als chips boven de wall, en de link in je adresbalk bewaart ze.
 
 ## Op een ander apparaat

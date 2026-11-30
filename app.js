@@ -129,12 +129,14 @@ function mergeDb(local, remote) { return mergeInto(JSON.parse(JSON.stringify(loc
 function mergeInto(out, remote) {
   if (!out.tk && remote.tk) out.tk = remote.tk;
   if ((remote.syncedAt || 0) > (out.syncedAt || 0)) out.syncedAt = remote.syncedAt;
+  if (!out.ytClient && remote.ytClient) out.ytClient = remote.ytClient;
+  if ((remote.ytSyncedAt || 0) > (out.ytSyncedAt || 0)) out.ytSyncedAt = remote.ytSyncedAt;
   for (const c of remote.collections || []) if (!out.collections.includes(c)) out.collections.push(c);
   for (const [code, rp] of Object.entries(remote.posts || {})) {
     const lp = out.posts[code];
     if (!lp) { out.posts[code] = rp; continue; }
     for (const c of rp.collections || []) if (!lp.collections.includes(c)) lp.collections.push(c);
-    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv']) if (!lp[k] && rp[k]) lp[k] = rp[k];
+    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
       lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.editedAt = rp.editedAt;
@@ -255,7 +257,7 @@ async function readFiles(fileList, onProgress = () => {}) {
     if (/\.zip$/i.test(f.name)) {
       onProgress(-1, 'zip openen…');
       const zip = await JSZip.loadAsync(f);
-      const entries = Object.entries(zip.files).filter(([path, entry]) => !entry.dir && /\.json$/i.test(path) && /saved/i.test(path));
+      const entries = Object.entries(zip.files).filter(([path, entry]) => !entry.dir && /\.json$/i.test(path) && /saved|user_data|tiktok/i.test(path));
       let i = 0;
       for (const [path, entry] of entries) {
         const name = path.split('/').pop();
@@ -283,7 +285,7 @@ async function importFiles(fileList) {
   if (!state.db) return;
   // Fasen: uitpakken 0-60%, verwerken 60-80%, opslaan 80-100%
   const files = await readFiles(fileList, (f, label) => progress(f < 0 ? -1 : f * 0.6, label));
-  if (!files.length) { progress(null); toast('Geen saved_*.json gevonden. Kies bij de export het formaat JSON, niet HTML.'); return; }
+  if (!files.length) { progress(null); toast('Geen bruikbare JSON gevonden. Kies bij de export van Instagram of TikTok het formaat JSON, niet HTML.'); return; }
   progress(0.62, 'posts verwerken…');
   await nextFrame();
   const before = Object.keys(state.db.posts).length;
@@ -293,13 +295,15 @@ async function importFiles(fileList) {
     addPost(state.db, items[i]);
     if (i % 300 === 299) { progress(0.62 + 0.18 * (i / items.length), `posts verwerken: ${i + 1} van ${items.length}`); await nextFrame(); }
   }
+  const tts = files.filter(f => f.json).flatMap(f => parseTikTok(f.json));
+  if (tts.length) addTikToks(state.db, tts);
   const added = Object.keys(state.db.posts).length - before;
   render();
   progress(0.85, 'opslaan…');
   clearTimeout(saveTimer);
   await save();
   progress(1, `${added} nieuwe posts`);
-  toast(`${added} nieuwe posts toegevoegd (${items.length} verwerkt).`);
+  toast(`${added} nieuwe posts toegevoegd (${items.length + tts.length} verwerkt${tts.length ? `, waarvan ${tts.length} TikTok-favorieten` : ''}).`);
 }
 
 /* ---------- Voortgang ----------
@@ -411,6 +415,7 @@ async function unlock(pw, remember) {
   updateSyncUi();
   maybeAutoSync();
   setTimeout(runColorAnalysis, 2500);
+  preloadYt();
   return true;
 }
 
@@ -494,6 +499,7 @@ function thumbUrl(name) {
   if (thumbMem.has(name)) return Promise.resolve(thumbMem.get(name));
   if (thumbPending.has(name)) return thumbPending.get(name);
   const job = (async () => {
+    if (/^yts?:/.test(name)) { const u = await ytThumbUrl(name); thumbMem.set(name, u); return u; }
     const c = gh() || DEFAULT_GH;
     const branch = c.branch || 'main';
     let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
@@ -597,10 +603,16 @@ function applyMeta(p, m) {
   if (p.gone) { p.gone = false; changed = true; }
   return changed;
 }
-function missingThumbs() { return state.db ? Object.values(state.db.posts).filter(p => !p.thumb && !p.gone && !p.hidden).length : 0; }
+function missingThumbs() { return state.db ? Object.values(state.db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).length : 0; }
 function updateSyncUi() {
   const b = $('#btnSync');
-  if (b) { b.hidden = !ext.ready || !state.db; b.textContent = sync.running ? 'stop sync' : 'sync instagram'; }
+  if (b) { b.hidden = !(ext.ready || ytClientId()) || !state.db; b.textContent = sync.running ? 'stop sync' : 'sync'; }
+  const y = $('#yStatus');
+  if (y && state.db) {
+    const n = Object.values(state.db.posts).filter(p => p.src === 'yt').length;
+    y.textContent = !ytClientId() ? 'Nog niet gekoppeld.'
+      : `Gekoppeld. ${n} video's${state.db.ytSyncedAt ? `, laatste sync ${fmtDate(state.db.ytSyncedAt, true)}` : ', nog niet gesynct'}.`;
+  }
   const s = $('#xStatus');
   if (s) {
     if (!ext.ready) { s.textContent = 'De extensie is niet gevonden in deze browser.'; return; }
@@ -687,7 +699,9 @@ async function runSync() {
     }
     return work;
   };
-  const walk = async (fetchPage, collection, label) => {
+  // done(): mag een incrementele sync vroeg stoppen? Voor collecties pas als het aantal posts klopt,
+  // want Instagram zet een post die je later aan een collectie toevoegt niet altijd bovenaan.
+  const walk = async (fetchPage, collection, label, done = () => true) => {
     let next = null, page = 0;
     do {
       if (sync.stop) return;
@@ -695,7 +709,7 @@ async function runSync() {
       const r = await fetchPage(next);
       const work = await handle(r.items || [], collection);
       next = r.next;
-      if (incremental && work === 0) break;   // niets nieuws en alle thumbnails aanwezig
+      if (incremental && work === 0 && done()) break;   // niets nieuws en alle thumbnails aanwezig
       if (next) await politePause();
     } while (next);
   };
@@ -709,7 +723,8 @@ async function runSync() {
         if (!db.collections.includes(c.name)) db.collections.push(c.name);
         await politePause();
         try {
-          await walk((maxId) => extCall('collectionPage', { id: c.id, maxId }), c.name, `collectie ${c.name}`);
+          const have = () => Object.values(db.posts).filter(p => p.collections.includes(c.name)).length;
+          await walk((maxId) => extCall('collectionPage', { id: c.id, maxId }), c.name, `collectie ${c.name}`, () => have() >= c.count);
         } catch (e) {
           // Een collectie die Instagram niet (meer) teruggeeft, slaan we over; de rest gaat door.
           if (e.code !== 'gone' && e.code !== 'http') throw e;
@@ -718,7 +733,7 @@ async function runSync() {
       }
     }
     // Posts die niet (meer) in je saved-feed staan: los opvragen, maximaal 120 per sync.
-    const rest = sync.stop ? [] : Object.values(db.posts).filter(p => !p.thumb && !p.gone && !p.hidden).slice(0, 120);
+    const rest = sync.stop ? [] : Object.values(db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).slice(0, 120);
     let i = 0;
     for (const p of rest) {
       if (sync.stop) break;
@@ -774,7 +789,7 @@ function setupStage(p) {
   crop.dataset.code = p.code;
   crop.className = 'crop big';
   crop.style.setProperty('--r', p.w && p.h ? p.w / p.h : (p.type === 'p' ? 0.8 : 9 / 16));
-  crop.innerHTML = `<span class="ph">${esc(p.owner ? '@' + p.owner : p.code)}</span>`;
+  crop.innerHTML = `<span class="ph">${esc(who(p))}</span>`;
   $('#sKeys').hidden = true;
   if (p.thumb) {
     const img = document.createElement('img');
@@ -783,6 +798,10 @@ function setupStage(p) {
     thumbUrl(p.thumb).then(u => { img.src = u; img.classList.add('in'); }).catch(() => img.remove());
   }
   const token = ++stageToken;
+  if (p.src === 'yt' || p.src === 'tt') {
+    mountPlayer(crop, p, { items: [{ frame: p.src, vid: p.vid, video: 'frame', w: p.w, h: p.h, dur: p.dur }] }, 0);
+    return;
+  }
   if (!ext.ready) { mountEmbed(crop, p, true); return; }
   crop.classList.add('loading');
   getMedia(p.code).then((m) => {
@@ -805,9 +824,9 @@ function mountPlayer(crop, p, m, idx) {
   crop.classList.remove('loading');
   if (it.w && it.h) crop.style.setProperty('--r', it.w / it.h);
   const wrap = document.createElement('div');
-  wrap.className = 'vp';
+  wrap.className = 'vp' + (it.frame ? ' frame' : '');
   if (it.video) {
-    wrap.innerHTML = `<video playsinline loop preload="auto"></video>
+    wrap.innerHTML = `${it.frame ? '<div class="vp-host"></div><div class="vp-shield"></div>' : '<video playsinline loop preload="auto"></video>'}
       <div class="vp-ui">
         <div class="vp-row">
           <button class="vp-b" data-act="play"></button>
@@ -870,8 +889,12 @@ function mountPlayer(crop, p, m, idx) {
     return;
   }
 
-  const v = wrap.querySelector('video');
+  const v = it.frame ? new FrameMedia(it.frame, it.vid, wrap.querySelector('.vp-host')) : wrap.querySelector('video');
   player = { wrap, v, slide, go };
+  wrap.querySelector('.vp-shield')?.addEventListener('click', togglePlay);
+  // Reageert de TikTok-speler niet (bijv. door zijn cookiemelding), dan mag je direct in het kader klikken.
+  if (it.frame === 'tt') setTimeout(() => { if (player && player.v === v && !v.ready) wrap.classList.add('native'); }, 5000);
+  if (it.frame) v.addEventListener('loadedmetadata', () => { if (!p.dur && v.duration > 0) { p.dur = Math.round(v.duration); markDirty(); } });
   const ui = {
     cur: $('.vp-cur', wrap), left: $('.vp-left', wrap), fill: $('.vp-fill', wrap), buf: $('.vp-buf', wrap),
     bar: $('.vp-bar', wrap), tip: $('.vp-tip', wrap),
@@ -902,6 +925,7 @@ function mountPlayer(crop, p, m, idx) {
   v.addEventListener('error', () => {
     if (!player || player.v !== v) return;
     destroyPlayer();
+    if (it.frame) { frameBlocked(crop, p); return; }
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -1001,7 +1025,7 @@ function hayOf(p) {
   let h = hayCache.get(p.code);
   if (h == null) {
     const a = p.ai || {};
-    h = [p.owner, p.caption, p.note, p.code, typeLabel[p.type], ...p.tags, ...p.collections, ...(p.cl || []),
+    h = [p.owner, p.caption, p.note, p.code, typeLabel[p.type], SRC_NAME[srcOf(p)], ...p.tags, ...p.collections, ...(p.cl || []),
       p.audio && p.audio.artist, p.audio && p.audio.title, p.audio && p.audio.original ? 'original audio' : '',
       ...(a.f || []), ...(a.t || []), ...(a.m || []), ...(a.l || []), ...(a.s || [])]
       .filter(Boolean).join(' ').toLowerCase();
@@ -1137,7 +1161,7 @@ const TAXO = {
     'high key', 'backlit', 'overcast', 'harsh sun', 'practical lights', 'soft light'],
 };
 const GROUPS = [
-  ['f', 'soort'], ['t', 'techniek'], ['m', 'sfeer'], ['l', 'licht'], ['s', 'onderwerp'], ['a', 'muziek'],
+  ['b', 'bron'], ['f', 'soort'], ['t', 'techniek'], ['m', 'sfeer'], ['l', 'licht'], ['s', 'onderwerp'], ['a', 'muziek'],
 ];
 const AI_SYSTEM = `You label saved Instagram posts for a video editor and animator who uses them as creative reference.
 For each numbered image (a still or the cover frame of a video) you get the account name, the audio if known and the caption.
@@ -1192,7 +1216,7 @@ async function labelBatch(client, posts) {
     const p = posts[k];
     const buf = new Uint8Array(await (await fetch(await thumbUrl(p.thumb))).arrayBuffer());
     const audio = p.audio ? `${p.audio.original ? 'original audio' : 'music'}: ${[p.audio.artist, p.audio.title].filter(Boolean).join(' - ')}` : 'unknown';
-    content.push({ type: 'text', text: `Image ${k}. Account: @${p.owner || 'unknown'}. Audio: ${audio}. Caption: ${clip(p.caption, 300) || '(none)'}` });
+    content.push({ type: 'text', text: `Image ${k}. Source: ${SRC_NAME[srcOf(p)]}. Account: ${p.owner || 'unknown'}. Audio: ${audio}. Caption: ${clip(p.caption, 300) || '(none)'}` });
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64(buf) } });
   }
   content.push({ type: 'text', text: `Label all ${posts.length} images.` });
@@ -1288,6 +1312,7 @@ function updateLabelUi() {
 
 /* ---------- Filters (kleur, labels, muziek) ---------- */
 function postLabels(p, g) {
+  if (g === 'b') return [srcOf(p)];
   if (g === 'a') {
     if (!p.audio || p.audio.original || !p.audio.artist) return [];
     const v = p.audio.artist.toLowerCase();
@@ -1297,7 +1322,7 @@ function postLabels(p, g) {
   return (p.ai && p.ai[g]) || [];
 }
 const labelName = new Map();   // 'a:khruangbin' -> 'Khruangbin'
-function displayLabel(key) { return labelName.get(key) || key.slice(2); }
+function displayLabel(key) { return labelName.get(key) || (key[0] === 'b' ? SRC_NAME[key.slice(2)] : key.slice(2)); }
 function passesFacets(p) {
   for (const c of state.cf) if (!(p.cl || []).includes(c)) return false;
   for (const key of state.lf) {
@@ -1308,6 +1333,7 @@ function passesFacets(p) {
 }
 const MORE = 8;
 const facetOpen = new Set(store.get('fopen', ['kleur', 'f', 'm']));
+facetOpen.add('b');
 const facetMore = new Set();
 function renderFacetsOnly() { if (state.db) renderFacets(); }
 function renderFacets() {
@@ -1330,6 +1356,7 @@ function renderFacets() {
     for (const p of list) for (const v of postLabels(p, g)) counts.set(v, (counts.get(v) || 0) + 1);
     for (const key of state.lf) if (key[0] === g && !counts.has(key.slice(2))) counts.set(key.slice(2), 0);
     if (!counts.size) continue;
+    if (g === 'b' && counts.size < 2 && !state.lf.some(k => k[0] === 'b')) continue;   // bron alleen tonen als er meer dan één is
     const rows = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const showAll = facetMore.has(g);
     const shown = rows.filter((r, i) => showAll || i < MORE || state.lf.includes(`${g}:${r[0]}`));
@@ -1412,6 +1439,382 @@ function renderScreenExtras(p) {
     `<button class="text" data-sf="lf" data-v="${esc(g + ':' + v)}">${esc(v)}</button>`).join('')).join('');
 }
 
+/* ---------- Bronnen: YouTube en TikTok ----------
+ * Instagram-posts hebben geen `src`. YouTube-video's krijgen sleutel `yt:<id>`, TikToks `tt:<id>`.
+ * YouTube: officiële Data API (OAuth in de browser), thumbnails direct van i.ytimg.com, speler via de
+ * IFrame-API (eigen tijdlijn). TikTok: favorieten uit de data-export, afspelen via de officiële player/v1. */
+const SRC_NAME = { ig: 'instagram', yt: 'youtube', tt: 'tiktok' };
+const srcOf = (p) => p.src || 'ig';
+function who(p) {
+  if (p.owner) return srcOf(p) === 'yt' ? p.owner : '@' + p.owner;
+  return srcOf(p) === 'ig' ? p.code : SRC_NAME[srcOf(p)];
+}
+function ownerUrl(p) {
+  if (p.src === 'yt') return p.ch ? `https://www.youtube.com/channel/${encodeURIComponent(p.ch)}` : postUrl(p);
+  if (p.src === 'tt') return p.owner ? `https://www.tiktok.com/@${encodeURIComponent(p.owner)}` : postUrl(p);
+  return p.owner ? `https://www.instagram.com/${encodeURIComponent(p.owner)}/` : postUrl(p);
+}
+
+/* YouTube-thumbnail: hqdefault is 4:3 met zwarte balken. We snijden het echte beeld eruit
+ * (16:9, of 9:16 voor een short). Een verwijderde video geeft 404 of een grijs plaatje van 120 px. */
+async function ytThumbUrl(name) {
+  const [kind, id] = name.split(':');
+  const r = await fetch(`https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg`);
+  if (!r.ok) throw Object.assign(new Error('thumbnail ' + r.status), { code: 'gone' });
+  const bmp = await createImageBitmap(await r.blob());
+  if (bmp.width <= 120) throw Object.assign(new Error('video niet meer beschikbaar'), { code: 'gone' });
+  const ar = kind === 'yts' ? 9 / 16 : 16 / 9;
+  let sw = bmp.width, sh = bmp.height;
+  if (sw / sh > ar) sw = sh * ar; else sh = sw / ar;
+  const c = new OffscreenCanvas(Math.round(sw), Math.round(sh));
+  c.getContext('2d').drawImage(bmp, (bmp.width - sw) / 2, (bmp.height - sh) / 2, sw, sh, 0, 0, c.width, c.height);
+  return URL.createObjectURL(await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 }));
+}
+
+/* Speler in een iframe (YouTube of TikTok) die zich gedraagt als een <video>-element,
+ * zodat de bestaande tijdlijn, sneltoetsen en knoppen er zonder aanpassing mee werken. */
+const FRAME_ORIGIN = { yt: 'https://www.youtube-nocookie.com', tt: 'https://www.tiktok.com' };
+class FrameMedia extends EventTarget {
+  constructor(kind, vid, host) {
+    super();
+    Object.assign(this, { kind, vid, host, frame: null, ready: false, played: false, want: false });
+    this._t = 0; this._at = 0; this._d = 0; this._paused = true; this._muted = false; this._rate = 1; this._loaded = 0;
+    this._onMsg = (e) => this._msg(e);
+    window.addEventListener('message', this._onMsg);
+  }
+  get src() { return this.frame ? this.frame.src : ''; }
+  set src(v) {
+    if (!v || this.frame) return;
+    const f = this.frame = document.createElement('iframe');
+    f.className = 'vp-if';
+    f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+    f.title = this.kind === 'yt' ? 'YouTube-speler' : 'TikTok-speler';
+    if (this.kind === 'yt') {
+      f.src = `${FRAME_ORIGIN.yt}/embed/${encodeURIComponent(this.vid)}?enablejsapi=1&autoplay=1&controls=0&rel=0&playsinline=1`
+        + `&iv_load_policy=3&cc_load_policy=0&disablekb=1&fs=0&loop=1&playlist=${encodeURIComponent(this.vid)}&origin=${encodeURIComponent(location.origin)}`;
+      // Handdruk: blijf 'listening' sturen tot de speler 'onReady' meldt.
+      f.addEventListener('load', () => {
+        let n = 0;
+        clearInterval(this._hs);
+        this._hs = setInterval(() => {
+          if (this.ready || ++n > 40) return clearInterval(this._hs);
+          f.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), FRAME_ORIGIN.yt);
+        }, 250);
+      });
+    } else {
+      // TikTok zonder eigen bediening: onze tijdlijn en sneltoetsen sturen de speler via postMessage.
+      f.src = `${FRAME_ORIGIN.tt}/player/v1/${encodeURIComponent(this.vid)}?autoplay=1&loop=1&controls=0&progress_bar=0&play_button=0`
+        + '&volume_control=0&fullscreen_button=0&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0';
+    }
+    this.host.append(f);
+  }
+  _cmd(what, arg) {
+    const w = this.frame && this.frame.contentWindow;
+    if (!w) return;
+    if (this.kind === 'yt') {
+      const map = { play: ['playVideo', []], pause: ['pauseVideo', []], seek: ['seekTo', [arg, true]], mute: ['mute', []], unmute: ['unMute', []], rate: ['setPlaybackRate', [arg]] };
+      const [func, args] = map[what] || [];
+      if (func) w.postMessage(JSON.stringify({ event: 'command', func, args, id: 1, channel: 'widget' }), FRAME_ORIGIN.yt);
+    } else {
+      const map = { play: 'play', pause: 'pause', seek: 'seekTo', mute: 'mute', unmute: 'unMute' };
+      if (map[what]) w.postMessage({ type: map[what], value: arg ?? null, 'x-tiktok-player': true }, FRAME_ORIGIN.tt);
+    }
+  }
+  _fire(type) { this.dispatchEvent(new Event(type)); }
+  _setState(s) {
+    // YouTube en TikTok: 1 = speelt, 2 = pauze, 0 = einde, 3 = laden
+    if (s === 1) {
+      this._at = performance.now();
+      if (this._paused) { this._paused = false; this._noCaptions(); this._fire('play'); }
+      if (!this.played) { this.played = true; this._fire('playing'); }
+    } else if ((s === 2 || s === 0) && !this._paused) {
+      this._paused = true; this._fire('pause');
+    }
+  }
+  // Ondertitels uit: cc_load_policy=0 alleen is niet genoeg als de video ze standaard aanzet.
+  _noCaptions() {
+    if (this.kind !== 'yt') return;
+    const w = this.frame && this.frame.contentWindow;
+    if (w) w.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'], id: 1, channel: 'widget' }), FRAME_ORIGIN.yt);
+  }
+  _onReady() {
+    if (this.ready) return;
+    this.ready = true;
+    clearInterval(this._hs);
+    this._noCaptions();
+    this._cmd(this._muted ? 'mute' : 'unmute');
+    if (this._rate !== 1) this._cmd('rate', this._rate);
+    if (this.want) {
+      this._cmd('play');
+      // Autoplay met geluid geblokkeerd? Dan gedempt starten, zoals bij de gewone speler.
+      setTimeout(() => { if (this._paused && this.want && !this._muted) { this.muted = true; this._cmd('play'); } }, 1500);
+    }
+  }
+  _msg(e) {
+    if (!this.frame || e.source !== this.frame.contentWindow) return;
+    let d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
+    if (!d || typeof d !== 'object') return;
+    if (this.kind === 'yt') {
+      if (d.event === 'onReady') this._onReady();
+      if (d.event === 'onError') { this._fire('error'); return; }
+      const i = d.info;
+      if (!i || typeof i !== 'object') return;
+      if (!this.ready && d.event === 'infoDelivery') this._onReady();
+      if (typeof i.currentTime === 'number') { this._t = i.currentTime; this._at = performance.now(); }
+      if (i.duration && i.duration !== this._d) { const first = !this._d; this._d = i.duration; if (first) this._fire('loadedmetadata'); }
+      if (typeof i.muted === 'boolean' && i.muted !== this._muted) { this._muted = i.muted; this._fire('volumechange'); }
+      if (typeof i.playbackRate === 'number') this._rate = i.playbackRate;
+      if (typeof i.videoLoadedFraction === 'number') { this._loaded = i.videoLoadedFraction; this._fire('progress'); }
+      if (typeof i.playerState === 'number') this._setState(i.playerState);
+    } else {
+      const v = d.value;
+      if (d.type === 'onPlayerReady') this._onReady();
+      else if (d.type === 'onStateChange') this._setState(v);
+      else if (d.type === 'onCurrentTime' && v) {
+        this._t = v.currentTime || 0; this._at = performance.now();
+        if (v.duration && !this._d) { this._d = v.duration; this._fire('loadedmetadata'); }
+      } else if (d.type === 'onMute' && typeof v === 'boolean' && v !== this._muted) { this._muted = v; this._fire('volumechange'); }
+      else if (d.type === 'onPlayerError') this._fire('error');
+    }
+  }
+  get currentTime() {
+    const t = this._paused ? this._t : this._t + (performance.now() - this._at) / 1000 * this._rate;
+    return this._d ? Math.min(t, this._d) : t;
+  }
+  set currentTime(t) { this._t = Math.max(0, t); this._at = performance.now(); this._cmd('seek', this._t); this._fire('seeked'); }
+  get duration() { return this._d || NaN; }
+  get paused() { return this._paused; }
+  get muted() { return this._muted; }
+  set muted(v) { this._muted = !!v; this._cmd(v ? 'mute' : 'unmute'); this._fire('volumechange'); }
+  get playbackRate() { return this._rate; }
+  set playbackRate(r) { if (this.kind !== 'yt') return; this._rate = r; this._cmd('rate', r); }
+  get buffered() { const d = this._d, f = this._loaded; return { length: f && d ? 1 : 0, end: () => f * d }; }
+  play() { this.want = true; this._cmd('play'); return Promise.resolve(); }
+  pause() { this.want = false; this._cmd('pause'); if (!this._paused) { this._t = this.currentTime; this._paused = true; this._fire('pause'); } }
+  removeAttribute() {}
+  load() {
+    window.removeEventListener('message', this._onMsg);
+    clearInterval(this._hs);
+    this.frame?.remove();
+    this.frame = null;
+  }
+}
+
+/* Afspelen kan niet in het dashboard (bijv. insluiten uitgezet door de maker): link naar de bron. */
+function frameBlocked(crop, p) {
+  crop.classList.remove('loading');
+  crop.querySelector('.blocked')?.remove();
+  crop.insertAdjacentHTML('beforeend', `<a class="blocked" href="${esc(postUrl(p))}" target="_blank" rel="noopener">
+    <span>afspelen kan hier niet</span><b>open in ${SRC_NAME[srcOf(p)]}</b></a>`);
+}
+
+/* TikTok-tegel zonder thumbnail: de officiële speler zonder bediening, alleen als beeld. */
+function mountTikTok(crop, p) {
+  const f = document.createElement('iframe');
+  f.className = 'tt';
+  f.tabIndex = -1;
+  f.title = who(p);
+  f.src = `${FRAME_ORIGIN.tt}/player/v1/${encodeURIComponent(p.vid)}?controls=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0`;
+  f.addEventListener('load', () => setTimeout(() => f.classList.add('in'), 400), { once: true });
+  crop.append(f);
+}
+
+/* ---------- YouTube-sync (officiële Data API v3) ----------
+ * Inloggen via Google Identity Services in een pop-up; het toegangstoken blijft alleen in het geheugen. */
+const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+const ytAuthState = { token: '', exp: 0 };
+const ytClientId = () => (state.db && state.db.ytClient) || '';
+const scriptCache = new Map();
+function loadScript(src) {
+  if (!scriptCache.has(src)) {
+    scriptCache.set(src, new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = resolve;
+      s.onerror = () => { scriptCache.delete(src); reject(new Error('script laden lukte niet')); };
+      document.head.append(s);
+    }));
+  }
+  return scriptCache.get(src);
+}
+function preloadYt() { if (ytClientId()) loadScript('https://accounts.google.com/gsi/client').catch(() => {}); }
+async function ytAuth() {
+  if (ytAuthState.token && Date.now() < ytAuthState.exp - 60e3) return ytAuthState.token;
+  await loadScript('https://accounts.google.com/gsi/client');
+  return new Promise((resolve, reject) => {
+    const tc = google.accounts.oauth2.initTokenClient({
+      client_id: ytClientId(),
+      scope: YT_SCOPE,
+      callback: (r) => {
+        if (r.error) return reject(new Error(r.error_description || r.error));
+        ytAuthState.token = r.access_token;
+        ytAuthState.exp = Date.now() + (r.expires_in || 3600) * 1000;
+        resolve(r.access_token);
+      },
+      error_callback: (e) => reject(new Error(e && e.type === 'popup_closed' ? 'inlogvenster gesloten' : (e && (e.message || e.type)) || 'inloggen mislukt')),
+    });
+    tc.requestAccessToken({ prompt: '' });
+  });
+}
+async function ytApi(path, params) {
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null));
+  const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?${q}`, { headers: { Authorization: 'Bearer ' + ytAuthState.token } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 401) ytAuthState.token = '';
+    throw Object.assign(new Error((j.error && j.error.message) || `YouTube ${r.status}`), { status: r.status });
+  }
+  return j;
+}
+function isoDur(s) {
+  const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(s || '');
+  return m ? (+(m[1] || 0)) * 86400 + (+(m[2] || 0)) * 3600 + (+(m[3] || 0)) * 60 + (+(m[4] || 0)) : 0;
+}
+// Een short herken je aan de oEmbed van de /shorts/-link: die is staand (113x200) in plaats van liggend.
+async function ytIsShort(vid) {
+  try {
+    const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/shorts/' + vid));
+    if (!r.ok) return false;
+    const j = await r.json();
+    return j.height > j.width;
+  } catch { return false; }
+}
+async function ytDetails(posts) {
+  for (let i = 0; i < posts.length; i += 50) {
+    const chunk = posts.slice(i, i + 50);
+    const j = await ytApi('videos', { part: 'contentDetails', id: chunk.map(p => p.vid).join(','), maxResults: 50 });
+    for (const v of j.items || []) {
+      const p = state.db.posts['yt:' + v.id];
+      if (p) p.dur = isoDur(v.contentDetails && v.contentDetails.duration);
+    }
+  }
+  const todo = posts.filter(p => !p.dur || p.dur <= 180);
+  const worker = async () => {
+    while (todo.length) {
+      const p = todo.shift();
+      if (await ytIsShort(p.vid)) { p.type = 'short'; p.w = 9; p.h = 16; p.thumb = 'yts:' + p.vid; }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+function addYt(db, vid, sn, savedAt, takenAt, owner, ch) {
+  const code = 'yt:' + vid;
+  if (db.posts[code]) return null;
+  const title = sn.title || '';
+  const desc = (sn.description || '').trim();
+  addPost(db, { code, type: 'video', owner, caption: desc ? `${title}\n\n${desc.slice(0, 600)}` : title, savedAt });
+  const p = db.posts[code];
+  Object.assign(p, { src: 'yt', vid, ch: ch || '', takenAt: takenAt || 0, w: 16, h: 9, thumb: 'yt:' + vid });
+  return p;
+}
+async function syncYouTube() {
+  if (sync.running) return;
+  if (!ytClientId()) { toast('Vul eerst je Google client-ID in bij instellingen, onder YouTube.'); return; }
+  sync.running = true; sync.stop = false; sync.lastError = '';
+  updateSyncUi();
+  const db = state.db;
+  const start = Date.now();
+  let added = 0, order = 0, page = '', n = 0, byRating = false;
+  try {
+    progress(-1, 'youtube: inloggen…');
+    await ytAuth();
+    const incremental = !!db.ytSyncedAt;
+    for (;;) {
+      if (sync.stop) break;
+      let j;
+      try {
+        j = byRating
+          ? await ytApi('videos', { part: 'snippet,contentDetails', myRating: 'like', maxResults: 50, pageToken: page })
+          : await ytApi('playlistItems', { part: 'snippet,contentDetails', playlistId: 'LL', maxResults: 50, pageToken: page });
+      } catch (e) {
+        // Sommige accounts geven de LL-playlist niet vrij; dan via myRating=like (zonder like-datum).
+        if (!byRating && !page && (e.status === 403 || e.status === 404)) { byRating = true; continue; }
+        throw e;
+      }
+      progress(-1, `youtube: pagina ${++n}${added ? `, ${added} nieuw` : ''}`);
+      const fresh = [];
+      for (const it of j.items || []) {
+        const sn = it.snippet || {};
+        if (/^(Deleted|Private) video$/.test(sn.title || '')) continue;
+        const p = byRating
+          ? addYt(db, it.id, sn, start - (order++) * 1000, Date.parse(sn.publishedAt), sn.channelTitle, sn.channelId)
+          : addYt(db, it.contentDetails && it.contentDetails.videoId, sn, Date.parse(sn.publishedAt) || start - (order++) * 1000,
+            Date.parse(it.contentDetails && it.contentDetails.videoPublishedAt), sn.videoOwnerChannelTitle, sn.videoOwnerChannelId);
+        if (p) { fresh.push(p); added++; }
+      }
+      if (fresh.length) await ytDetails(fresh);
+      page = j.nextPageToken || '';
+      if (!page || (incremental && !fresh.length)) break;   // klaar, of alles hierna kennen we al
+    }
+    if (!sync.stop) db.ytSyncedAt = Date.now();
+    markDirty();
+    toast(sync.stop ? `YouTube-sync gestopt na ${added} video's.` : `YouTube: ${added} nieuwe video's.`);
+  } catch (e) {
+    sync.lastError = 'youtube: ' + e.message;
+    if (added) markDirty();
+    toast('YouTube-sync gestopt: ' + e.message, 9000);
+  } finally {
+    progress(null);
+    sync.running = false; sync.stop = false;
+    updateSyncUi();
+    if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
+    const y = scrollY; render(); scrollTo(0, y);
+    runColorAnalysis();
+  }
+}
+// Eén knop voor alles: eerst YouTube-inloggen (moet direct na de klik, anders blokkeert de browser de pop-up).
+let syncHalt = false;
+async function runAllSync() {
+  if (sync.running) { syncHalt = true; sync.stop = true; progress(-1, 'sync stopt na deze stap…'); return; }
+  syncHalt = false;
+  let ytOk = false;
+  if (ytClientId()) {
+    try { await ytAuth(); ytOk = true; } catch (e) { toast('YouTube-inloggen: ' + e.message, 7000); }
+  }
+  if (ext.ready) await runSync();
+  if (ytOk && !syncHalt) await syncYouTube();
+}
+
+/* ---------- TikTok-export ----------
+ * TikTok: Instellingen → Account → Je gegevens downloaden → JSON. In user_data_tiktok.json staat
+ * een lijst "Favorite Videos" met Date en Link. Likes (ItemFavoriteList onder "Like List") slaan we over. */
+function parseTikTok(json) {
+  const out = [], seen = new Set();
+  walk(json, (o, path) => {
+    for (const [k, v] of Object.entries(o)) {
+      if (!Array.isArray(v) || !/favou?rite/i.test(k)) continue;
+      // Likes ('Like List' → ItemFavoriteList) overslaan. Niet op het hele pad testen: de
+      // hoofdsectie heet 'Likes and Favorites'.
+      if (/like/i.test(path[path.length - 1] || '') || /^item/i.test(k)) continue;
+      for (const e of v) {
+        if (!e || typeof e !== 'object') continue;
+        const link = String(e.Link || e.link || e.URL || e.url || '');
+        const m = link.match(/\/video\/(\d{6,})/);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const d = String(e.Date || e.date || '');
+        const t = d ? Date.parse(/Z|[+-]\d\d:?\d\d$/.test(d) ? d : d.replace(' ', 'T') + 'Z') : 0;
+        out.push({ vid: m[1], url: link, savedAt: t || 0 });
+      }
+    }
+  });
+  return out;
+}
+function addTikToks(db, list) {
+  let added = 0;
+  const now = Date.now();
+  list.forEach((it, i) => {
+    const code = 'tt:' + it.vid;
+    const isNew = addPost(db, { code, type: 'tiktok', savedAt: it.savedAt || now - i * 1000 });
+    const p = db.posts[code];
+    Object.assign(p, { src: 'tt', vid: it.vid, w: 9, h: 16 });
+    if (!p.url && /^https:\/\/(www\.|m\.|vm\.)?tiktok(v)?\.com\//.test(it.url)) p.url = it.url;
+    if (isNew) added++;
+  });
+  return added;
+}
+
 /* ---------- Render ---------- */
 const MONTHS = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 function fmtDate(ms, long = false) {
@@ -1421,16 +1824,18 @@ function fmtDate(ms, long = false) {
   return d.getFullYear() === new Date().getFullYear() ? `${d.getDate()} ${MONTHS[d.getMonth()]}` : `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const typeLabel = { reel: 'reel', p: 'post', tv: 'video' };
+const typeLabel = { reel: 'reel', p: 'post', tv: 'video', video: 'video', short: 'short', tiktok: 'video' };
 const seg = (p) => p.type === 'reel' ? 'reel' : p.type === 'tv' ? 'tv' : 'p';
-const postUrl = (p) => `https://www.instagram.com/${seg(p)}/${p.code}/`;
+const postUrl = (p) => p.src === 'yt' ? (p.type === 'short' ? `https://www.youtube.com/shorts/${p.vid}` : `https://www.youtube.com/watch?v=${p.vid}`)
+  : p.src === 'tt' ? (p.url || `https://www.tiktok.com/@/video/${p.vid}`)
+  : `https://www.instagram.com/${seg(p)}/${p.code}/`;
 const embedUrl = (p) => postUrl(p) + 'embed/';
 const firstLine = (s) => (s || '').split('\n').map(x => x.trim()).find(Boolean) || '';
 
 function visiblePosts() { return Object.values(state.db.posts).filter(p => !p.hidden); }
 function inView(p) {
   if (state.view === 'all') return true;
-  if (state.view === '__none') return !p.collections.length;
+  if (state.view === '__none') return !p.collections.length && !p.src;
   return p.collections.includes(state.view);
 }
 function computeList() {
@@ -1457,7 +1862,7 @@ function renderRail() {
   const posts = visiblePosts();
   const rows = [['all', 'alles', posts.length]];
   for (const c of state.db.collections) rows.push([c, c, posts.filter(p => p.collections.includes(c)).length]);
-  const none = posts.filter(p => !p.collections.length).length;
+  const none = posts.filter(p => !p.collections.length && !p.src).length;
   if (none && state.db.collections.length) rows.push(['__none', 'zonder collectie', none]);
   if (!rows.some(r => r[0] === state.view)) state.view = 'all';
   $('#colls').innerHTML = rows.map(([id, label, n]) =>
@@ -1474,24 +1879,25 @@ function renderRail() {
 function allTags() { const s = new Set(); for (const p of Object.values(state.db.posts)) p.tags.forEach(t => s.add(t)); return s; }
 
 function tileHtml(p, i) {
-  const who = p.owner ? '@' + p.owner : p.code;
-  return `<button class="tile" data-i="${i}" aria-label="${esc(who)}">
+  const name = who(p);
+  return `<button class="tile" data-i="${i}" aria-label="${esc(name)}">
     ${cropHtml(p)}
     ${p.note ? '<i class="mark-note" title="heeft notitie"></i>' : ''}
     ${p.mt === 8 || p.n > 1 ? `<span class="multi" title="carousel${p.n ? ' met ' + p.n + ' onderdelen' : ''}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4.5" width="10" height="10" rx="1"/><path d="M4.5 1.5h10v10"/></svg>${p.n || ''}</span>` : ''}
-    <figcaption><b>${esc(who)}</b><span>${esc(firstLine(p.caption) || p.tags.map(t => '#' + t).join(' '))}</span></figcaption>
+    ${p.src === 'yt' && p.w > p.h && !p.gone ? '<span class="land" title="liggende video">16:9</span>' : ''}
+    <figcaption><b>${esc(name)}</b><span>${esc(firstLine(p.caption) || p.tags.map(t => '#' + t).join(' '))}</span></figcaption>
   </button>`;
 }
 function cropHtml(p) {
-  const who = esc(p.owner ? '@' + p.owner : p.code);
-  if (p.gone) return `<div class="crop gone"><span class="ph">${who}<br>niet meer beschikbaar</span></div>`;
-  if (p.thumb) return `<div class="crop thumb"><img alt="" data-thumb="${esc(p.thumb)}"><span class="ph">${who}</span></div>`;
-  return `<div class="crop"><span class="ph">${who}</span></div>`;
+  const name = esc(who(p));
+  if (p.gone) return `<div class="crop gone"><span class="ph">${name}<br>niet meer beschikbaar</span></div>`;
+  if (p.thumb) return `<div class="crop thumb"><img alt="" data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
+  return `<div class="crop"><span class="ph">${name}</span></div>`;
 }
 function rowHtml(p, i) {
   const cap = firstLine(p.caption);
   return `<li tabindex="0" data-i="${i}">
-    <span class="r-owner">${esc(p.owner ? '@' + p.owner : p.code)}</span>
+    <span class="r-owner">${esc(who(p))}</span>
     <span class="r-cap">${p.tags.length ? `<span class="r-tags">${esc(p.tags.map(t => '#' + t).join(' '))}</span> ` : ''}${esc(cap)}</span>
     <span class="r-coll">${esc(p.collections.join(', '))}</span>
     <span class="r-date">${fmtDate(p.savedAt)}</span>
@@ -1560,16 +1966,18 @@ function markGone(crop, p) {
   unmountEmbed(crop);
   crop.classList.add('gone');
   const ph = crop.querySelector('.ph');
-  if (ph) ph.innerHTML = `${esc(p.owner ? '@' + p.owner : p.code)}<br>niet meer beschikbaar`;
+  if (ph) ph.innerHTML = `${esc(who(p))}<br>niet meer beschikbaar`;
 }
 
 function mountEmbed(crop, p, force = false) {
   if (!p || crop.querySelector('iframe')) return;
+  if (p.src === 'yt') return crop.classList.contains('big') ? frameBlocked(crop, p) : markGone(crop, p);
+  if (p.src === 'tt') return crop.classList.contains('big') ? frameBlocked(crop, p) : mountTikTok(crop, p);
   if (!force && goneCache.has(p.code)) return markGone(crop, p);
   const f = document.createElement('iframe');
   f.src = embedUrl(p);
   f.tabIndex = -1;
-  f.title = p.owner ? '@' + p.owner : p.code;
+  f.title = who(p);
   f.setAttribute('scrolling', 'no');
   const cached = arCache[p.code];
   const rec = { iframe: f, crop, p, measured: false, cached: !!cached };
@@ -1726,14 +2134,15 @@ function openPost(i) {
   document.body.style.overflow = 'hidden';
   const crop = $('#sCrop');
   if (crop.dataset.code !== p.code) setupStage(p);
-  $('#sOwner').textContent = p.owner ? '@' + p.owner : p.code;
-  $('#sOwner').href = p.owner ? `https://www.instagram.com/${encodeURIComponent(p.owner)}/` : postUrl(p);
-  $('#sMeta').textContent = `${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${p.savedAt ? ', opgeslagen ' + fmtDate(p.savedAt, true) : ''}`;
+  $('#sOwner').textContent = who(p);
+  $('#sOwner').href = ownerUrl(p);
+  $('#sMeta').textContent = `${p.src ? SRC_NAME[p.src] + ' ' : ''}${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${p.savedAt ? ', opgeslagen ' + fmtDate(p.savedAt, true) : ''}`;
   $('#sColls').innerHTML = p.collections.map(c => `<button class="text" data-view="${esc(c)}">${esc(c)}</button>`).join('');
   renderScreenExtras(p);
   $('#sCaption').textContent = p.caption || '';
   $('#sNote').value = p.note || '';
   $('#sOpen').href = postUrl(p);
+  $('#sOpen').textContent = `open in ${SRC_NAME[srcOf(p)]}`;
   $('#sPos').textContent = `${i + 1} van ${state.list.length}`;
   $('#sPrev').disabled = i === 0;
   $('#sNext').disabled = i === state.list.length - 1;
@@ -1780,6 +2189,8 @@ function openSettings() {
     const all = Object.values(state.db.posts);
     $('#dStats').textContent = `${all.length} posts, ${state.db.collections.length} collecties, ${all.filter(p => p.hidden).length} verborgen.`;
   }
+  $('#yClient').value = ytClientId();
+  $('#yMsg').textContent = '';
   updateSyncUi();
   $('#aiKey').value = store.get('ak', '');
   $('#aiMsg').textContent = '';
@@ -1926,7 +2337,17 @@ function bind() {
   });
 
   // Sync
-  $('#btnSync').addEventListener('click', runSync);
+  $('#btnSync').addEventListener('click', runAllSync);
+  $('#ySave').addEventListener('click', () => {
+    const id = $('#yClient').value.trim();
+    if (id && !/\.apps\.googleusercontent\.com$/.test(id)) { $('#yMsg').textContent = 'Dit lijkt geen client-ID. Die eindigt op .apps.googleusercontent.com.'; $('#yMsg').className = 'msg err'; return; }
+    if (id) state.db.ytClient = id; else delete state.db.ytClient;
+    ytAuthState.token = '';
+    markDirty(); preloadYt(); updateSyncUi();
+    $('#yMsg').textContent = id ? 'Bewaard. Dit geldt voor al je apparaten.' : 'Koppeling verwijderd.';
+    $('#yMsg').className = 'msg ok';
+  });
+  $('#ySync').addEventListener('click', () => { $('#settings').close(); syncYouTube(); });
   $('#xSync').addEventListener('click', () => { $('#settings').close(); runSync(); });
   $('#xFull').addEventListener('click', () => { if (sync.running) return; delete state.db.syncedAt; $('#settings').close(); runSync(); });
 
