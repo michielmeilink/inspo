@@ -419,8 +419,13 @@ body.locked .needs-unlock { display: none; }
 .crop img.in ~ .ph { visibility: hidden; }
 
 /* ---------- YouTube en TikTok ---------- */
-/* TikTok-tegel: de speler iets ingezoomd, zodat logo, profiel en knoppen aan de randen buiten beeld vallen. */
-.crop iframe.tt { width: 150%; height: 150%; left: -25%; top: -25%; }
+/* TikTok-tegel: geen thumbnail beschikbaar, dus een rustige kaart met afspeelteken. Pas bij openen komt de speler. */
+.crop.ttcard { background: linear-gradient(160deg, #1d1d1f, #0c0c0d); }
+.crop.ttcard .ph { color: var(--dim); align-content: end; padding-bottom: 14px; line-height: 1.5; }
+.crop .tt-play {
+  position: absolute; left: 50%; top: 46%; translate: -50% -50%; width: 0; height: 0;
+  border-style: solid; border-width: 11px 0 11px 18px; border-color: transparent transparent transparent var(--faint);
+}
 .tile .land {
   position: absolute; top: 8px; right: 8px; font-size: 10px; line-height: 1; padding: 3px 4px;
   color: var(--ink); background: rgba(0,0,0,.55); font-variation-settings: "wdth" 80; pointer-events: none;

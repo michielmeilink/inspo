@@ -1609,17 +1609,6 @@ function frameBlocked(crop, p) {
     <span>afspelen kan hier niet</span><b>open in ${SRC_NAME[srcOf(p)]}</b></a>`);
 }
 
-/* TikTok-tegel zonder thumbnail: de officiële speler zonder bediening, alleen als beeld. */
-function mountTikTok(crop, p) {
-  const f = document.createElement('iframe');
-  f.className = 'tt';
-  f.tabIndex = -1;
-  f.title = who(p);
-  f.src = `${FRAME_ORIGIN.tt}/player/v1/${encodeURIComponent(p.vid)}?controls=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0`;
-  f.addEventListener('load', () => setTimeout(() => f.classList.add('in'), 400), { once: true });
-  crop.append(f);
-}
-
 /* ---------- YouTube-sync (officiële Data API v3) ----------
  * Inloggen via Google Identity Services in een pop-up; het toegangstoken blijft alleen in het geheugen. */
 const YT_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
@@ -1891,6 +1880,8 @@ function tileHtml(p, i) {
 function cropHtml(p) {
   const name = esc(who(p));
   if (p.gone) return `<div class="crop gone"><span class="ph">${name}<br>niet meer beschikbaar</span></div>`;
+  // TikTok geeft geen thumbnails; een speler per tegel laat TikTok (Akamai) blokkeren. Dus een kaart zonder iframe.
+  if (p.src === 'tt') return `<div class="crop ttcard"><span class="ph">tiktok${p.savedAt ? `<br>${fmtDate(p.savedAt)}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
   if (p.thumb) return `<div class="crop thumb"><img alt="" data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
   return `<div class="crop"><span class="ph">${name}</span></div>`;
 }
@@ -1972,7 +1963,7 @@ function markGone(crop, p) {
 function mountEmbed(crop, p, force = false) {
   if (!p || crop.querySelector('iframe')) return;
   if (p.src === 'yt') return crop.classList.contains('big') ? frameBlocked(crop, p) : markGone(crop, p);
-  if (p.src === 'tt') return crop.classList.contains('big') ? frameBlocked(crop, p) : mountTikTok(crop, p);
+  if (p.src === 'tt') return crop.classList.contains('big') ? frameBlocked(crop, p) : undefined;
   if (!force && goneCache.has(p.code)) return markGone(crop, p);
   const f = document.createElement('iframe');
   f.src = embedUrl(p);
