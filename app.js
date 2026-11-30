@@ -131,6 +131,7 @@ function mergeInto(out, remote) {
   if ((remote.syncedAt || 0) > (out.syncedAt || 0)) out.syncedAt = remote.syncedAt;
   if (!out.ytClient && remote.ytClient) out.ytClient = remote.ytClient;
   if ((remote.ytSyncedAt || 0) > (out.ytSyncedAt || 0)) out.ytSyncedAt = remote.ytSyncedAt;
+  if (remote.collCheck && (!out.collCheck || remote.collCheck.at > out.collCheck.at)) out.collCheck = remote.collCheck;
   for (const c of remote.collections || []) if (!out.collections.includes(c)) out.collections.push(c);
   for (const [code, rp] of Object.entries(remote.posts || {})) {
     const lp = out.posts[code];
@@ -603,6 +604,21 @@ function applyMeta(p, m) {
   if (p.gone) { p.gone = false; changed = true; }
   return changed;
 }
+function collCheckHtml(check) {
+  if (!check) return 'Collecties zijn nog niet gecontroleerd. Dat gebeurt bij de volgende sync.';
+  const when = fmtDate(check.at, true);
+  const bad = check.colls.filter(r => r.skipped || !r.ig || r.local !== r.ig || (r.extra && r.extra.length) || (r.seen != null && r.seen !== r.ig));
+  const head = `Collecties gecontroleerd op ${when}${check.complete ? '' : ' (sync gestopt, niet alle collecties gezien)'}: `;
+  if (!bad.length) return esc(head + `alle ${check.colls.length} collecties kloppen met Instagram.`);
+  const link = (code) => `<a href="https://www.instagram.com/p/${encodeURIComponent(code)}/" target="_blank" rel="noopener">${esc(code)}</a>`;
+  return esc(head + `${bad.length} ${bad.length === 1 ? 'wijkt' : 'wijken'} af.`) + '<ul class="ccheck">' + bad.map((r) => {
+    if (r.skipped) return `<li><b>${esc(r.name)}</b>: Instagram gaf deze collectie niet terug.</li>`;
+    const parts = [`Instagram meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
+    if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`Instagram gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
+    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op Instagram: ${r.extra.map(link).join(', ')}.`);
+    return `<li><b>${esc(r.name)}</b>: ${parts.map(x => x.includes('<a') ? x : esc(x)).join(' ')}</li>`;
+  }).join('') + '</ul>';
+}
 function missingThumbs() { return state.db ? Object.values(state.db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).length : 0; }
 function updateSyncUi() {
   const b = $('#btnSync');
@@ -613,6 +629,8 @@ function updateSyncUi() {
     y.textContent = !ytClientId() ? 'Nog niet gekoppeld.'
       : `Gekoppeld. ${n} video's${state.db.ytSyncedAt ? `, laatste sync ${fmtDate(state.db.ytSyncedAt, true)}` : ', nog niet gesynct'}.`;
   }
+  const cs = $('#cStatus');
+  if (cs) cs.innerHTML = state.db ? collCheckHtml(state.db.collCheck) : '';
   const s = $('#xStatus');
   if (s) {
     if (!ext.ready) { s.textContent = 'De extensie is niet gevonden in deze browser.'; return; }
@@ -718,19 +736,36 @@ async function runSync() {
     await walk((maxId) => extCall('savedPage', { maxId }), null, 'opgeslagen');
     if (!sync.stop) {
       const { collections } = await extCall('collections');
+      // Controle per collectie: wat Instagram meldt, wat het teruggeeft en wat inspo heeft. Zie collCheckText.
+      const check = db.collCheck = { at: Date.now(), colls: [], complete: false };
       for (const c of collections) {
         if (sync.stop) break;
         if (!db.collections.includes(c.name)) db.collections.push(c.name);
         await politePause();
+        const have = () => Object.values(db.posts).filter(p => p.collections.includes(c.name)).length;
+        const seen = new Set();
+        let full = false;
         try {
-          const have = () => Object.values(db.posts).filter(p => p.collections.includes(c.name)).length;
-          await walk((maxId) => extCall('collectionPage', { id: c.id, maxId }), c.name, `collectie ${c.name}`, () => have() >= c.count);
+          await walk(async (maxId) => {
+            const r = await extCall('collectionPage', { id: c.id, maxId });
+            for (const m of r.items || []) seen.add(m.code);
+            if (!r.next) full = true;
+            return r;
+          }, c.name, `collectie ${c.name}`, () => c.count > 0 && have() >= c.count);
+          const row = { name: c.name, ig: c.count || 0, local: have() };
+          if (full) {
+            row.seen = seen.size;
+            row.extra = Object.values(db.posts).filter(p => p.collections.includes(c.name) && !p.src && !seen.has(p.code)).map(p => p.code);
+          }
+          check.colls.push(row);
         } catch (e) {
           // Een collectie die Instagram niet (meer) teruggeeft, slaan we over; de rest gaat door.
           if (e.code !== 'gone' && e.code !== 'http') throw e;
           skipped.push(c.name);
+          check.colls.push({ name: c.name, skipped: true });
         }
       }
+      check.complete = !sync.stop;
     }
     // Posts die niet (meer) in je saved-feed staan: los opvragen, maximaal 120 per sync.
     const rest = sync.stop ? [] : Object.values(db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).slice(0, 120);

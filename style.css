@@ -440,3 +440,9 @@ body.locked .needs-unlock { display: none; }
 }
 .blocked span { color: var(--dim); }
 .blocked:hover b { text-decoration: underline; }
+
+/* Collectiecontrole in instellingen */
+#cStatus { margin: 6px 0 0; }
+#cStatus .ccheck { margin: 6px 0 0; padding-left: 16px; }
+#cStatus .ccheck li { margin: 0 0 4px; }
+#cStatus a { color: inherit; text-decoration: underline; }
