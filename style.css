@@ -273,11 +273,6 @@ body.locked .needs-unlock { display: none; }
   .index { padding: 0 16px 60px; }
   .index li { grid-template-columns: minmax(0, 1fr) 70px; }
   .index .r-cap, .index .r-coll { display: none; }
-  .screen { grid-template-columns: 1fr; grid-template-rows: auto auto; overflow-y: auto; align-items: start; }
-  .screen-frame { height: auto; padding: 0; }
-  .crop.big { width: 100vw; }
-  .screen-info { height: auto; border-left: 0; padding: 18px 16px 40px; }
-  .nav { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -446,3 +441,67 @@ body.locked .needs-unlock { display: none; }
 #cStatus .ccheck { margin: 6px 0 0; padding-left: 16px; }
 #cStatus .ccheck li { margin: 0 0 4px; }
 #cStatus a { color: inherit; text-decoration: underline; }
+
+/* ---------- Mobiele viewer ----------
+ * Eén post per scherm. Verticaal vegen = volgende of vorige post (de post volgt je vinger en de buurpost
+ * schuift mee), horizontaal vegen = carrousel. Onderin een vel met account, meta en collecties; tik op
+ * het randje voor tags, notitie en acties. */
+.screen-ghost, .m-top, .m-handle, .m-shield { display: none; }
+.s-head { display: contents; }
+
+@media (max-width: 900px) {
+  .screen {
+    display: block; overflow: hidden; overscroll-behavior: contain; --top: 48px; --peek: 112px;
+    height: 100dvh;
+  }
+  .nav { display: none; }
+  .screen-frame, .screen-ghost {
+    position: absolute; left: 0; right: 0; top: var(--top); bottom: var(--peek);
+    display: grid; place-items: center; height: auto; padding: 0;
+    container-type: size; touch-action: none; will-change: transform;
+  }
+  .screen-ghost { pointer-events: none; visibility: hidden; }
+  .screen-ghost.on { visibility: visible; }
+  .screen.anim .screen-frame, .screen.anim .screen-ghost { transition: transform .26s cubic-bezier(.2, .7, .2, 1); }
+  .screen .crop.big { width: min(100cqw, calc(100cqh * var(--r))); }
+  .screen-ghost .crop.big { background: #0b0b0a; }
+  .screen-ghost img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+
+  .m-top {
+    display: flex; align-items: center; justify-content: space-between;
+    position: absolute; left: 0; right: 0; top: 0; height: var(--top); padding: 0 16px 0 4px; z-index: 3;
+    background: var(--black);
+  }
+  .m-close {
+    width: 44px; height: 44px; background: none; border: 0; color: var(--ink); font-size: 30px; font-weight: 200;
+    line-height: 1; cursor: pointer;
+  }
+
+  /* Het vel: dicht toont het alleen de kop (account, meta, collecties), open de rest. */
+  .screen-info {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: auto; max-height: 82dvh;
+    padding: 0 16px calc(24px + env(safe-area-inset-bottom)); border-left: 0; gap: 12px;
+    background: var(--black); border-top: 1px solid var(--line);
+    transform: translateY(calc(100% - var(--peek))); transition: transform .28s cubic-bezier(.2, .7, .2, 1);
+    overflow: hidden;
+  }
+  .screen.sheet .screen-info { transform: none; overflow-y: auto; }
+  .screen-info .screen-top { display: none; }
+  .m-handle {
+    display: grid; place-items: center; width: 100%; height: 22px; flex: none;
+    background: none; border: 0; padding: 0; cursor: pointer;
+  }
+  .m-handle i { width: 36px; height: 3px; border-radius: 2px; background: var(--faint); }
+  .screen.sheet .m-handle i { background: var(--dim); }
+  .s-head { display: grid; gap: 6px; min-width: 0; }
+  .s-head .owner { font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s-head #sColls { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 0 14px; }
+  .s-head #sColls button { white-space: nowrap; padding: 4px 0; }
+  .screen-actions { gap: 10px 22px; font-size: 14px; }
+  .screen-actions .text, .taglist button { padding: 6px 0; }
+  .caption { max-height: none; }
+  .m-shield { display: block; position: absolute; inset: 0; z-index: 2; }
+  #sKeys { display: none; }
+  .screen .vp-ui { padding-bottom: 6px; }
+}
+.vp .poster { pointer-events: none; }

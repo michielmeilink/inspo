@@ -829,8 +829,10 @@ function setupStage(p) {
   if (p.thumb) {
     const img = document.createElement('img');
     img.className = 'poster'; img.alt = '';
+    const cached = thumbMem.get(p.thumb);
+    if (cached) { img.src = cached; img.classList.add('in'); }
     crop.append(img);
-    thumbUrl(p.thumb).then(u => { img.src = u; img.classList.add('in'); }).catch(() => img.remove());
+    if (!cached) thumbUrl(p.thumb).then(u => { img.src = u; img.classList.add('in'); }).catch(() => img.remove());
   }
   const token = ++stageToken;
   if (p.src === 'yt' || p.src === 'tt') {
@@ -886,6 +888,8 @@ function mountPlayer(crop, p, m, idx) {
       ${idx < n - 1 ? '<button class="vp-side next" data-slide="1" aria-label="Volgende slide (pijl omlaag)"><span>›</span></button>' : ''}`);
   }
   crop.append(wrap);
+  // Ingesloten speler (YouTube/TikTok): de thumbnail blijft boven het zwarte kader tot het beeld echt speelt.
+  if (it.frame) { const po = crop.querySelector('.poster'); if (po) wrap.querySelector('.vp-host').after(po); }
 
   // Naar een slide springen; buren alvast laden zodat wisselen direct gaat.
   const go = (k) => {
@@ -1917,7 +1921,10 @@ function cropHtml(p) {
   if (p.gone) return `<div class="crop gone"><span class="ph">${name}<br>niet meer beschikbaar</span></div>`;
   // TikTok geeft geen thumbnails; een speler per tegel laat TikTok (Akamai) blokkeren. Dus een kaart zonder iframe.
   if (p.src === 'tt') return `<div class="crop ttcard"><span class="ph">tiktok${p.savedAt ? `<br>${fmtDate(p.savedAt)}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
-  if (p.thumb) return `<div class="crop thumb"><img alt="" data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
+  if (p.thumb) {
+    const u = thumbMem.get(p.thumb);
+    return `<div class="crop thumb"><img alt=""${u ? ` class="in" src="${u}"` : ''} data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
+  }
   return `<div class="crop"><span class="ph">${name}</span></div>`;
 }
 function rowHtml(p, i) {
@@ -2009,6 +2016,12 @@ function mountEmbed(crop, p, force = false) {
   const rec = { iframe: f, crop, p, measured: false, cached: !!cached };
   if (cached) fitEmbed(crop, f, p, cached);
   crop.append(f);
+  if (crop.classList.contains('big') && isMobile()) {
+    const sh = document.createElement('div');
+    sh.className = 'm-shield';
+    sh.addEventListener('click', () => sh.remove());
+    crop.append(sh);
+  }
   frames.set(f.contentWindow, rec);
   f.addEventListener('load', () => {
     setTimeout(() => {
@@ -2158,8 +2171,11 @@ function openPost(i) {
   const wasHidden = scr.hidden;
   scr.hidden = false;
   document.body.style.overflow = 'hidden';
+  if (wasHidden) state.viewEdited = false;
+  scr.classList.remove('sheet'); $('#sSheet').setAttribute('aria-expanded', 'false');
   const crop = $('#sCrop');
   if (crop.dataset.code !== p.code) setupStage(p);
+  for (const n of [state.list[i + 1], state.list[i - 1]]) if (n && n.thumb) thumbUrl(n.thumb).catch(() => {});
   $('#sOwner').textContent = who(p);
   $('#sOwner').href = ownerUrl(p);
   $('#sMeta').textContent = `${p.src ? SRC_NAME[p.src] + ' ' : ''}${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${p.savedAt ? ', opgeslagen ' + fmtDate(p.savedAt, true) : ''}`;
@@ -2170,6 +2186,8 @@ function openPost(i) {
   $('#sOpen').href = postUrl(p);
   $('#sOpen').textContent = `open in ${SRC_NAME[srcOf(p)]}`;
   $('#sPos').textContent = `${i + 1} van ${state.list.length}`;
+  $('#sMPos').textContent = `${i + 1} / ${state.list.length}`;
+  if (isMobile()) scr.style.setProperty('--peek', Math.ceil(38 + $('.s-head').offsetHeight) + 'px');
   $('#sPrev').disabled = i === 0;
   $('#sNext').disabled = i === state.list.length - 1;
   renderScreenTags(p);
@@ -2187,7 +2205,8 @@ function closeScreen(rerender = true) {
   stageToken++; destroyPlayer();
   const crop = $('#sCrop'); unmountEmbed(crop); crop.innerHTML = ''; crop.dataset.code = '';
   state.openIdx = -1;
-  if (rerender) {
+  // Alleen opnieuw tekenen als er iets is bewerkt; anders blijft het grid staan (geen flits, geen sprong).
+  if (rerender && state.viewEdited) {
     const y = scrollY; render(); scrollTo(0, y);
   }
   $(`[data-i="${i}"]`)?.focus({ preventScroll: true });
@@ -2195,7 +2214,84 @@ function closeScreen(rerender = true) {
 function currentPost() { return state.list[state.openIdx]; }
 function editPost(fn) {
   const p = currentPost(); if (!p) return;
-  fn(p); p.editedAt = Date.now(); markDirty();
+  fn(p); p.editedAt = Date.now(); state.viewEdited = true; markDirty();
+}
+const isMobile = () => matchMedia('(max-width: 900px)').matches;
+
+/* Mobiel: de buurpost die tijdens het vegen meeschuift. Zelfde maat en thumbnail als de post straks heeft. */
+function ghostFill(p) {
+  const g = $('#sGhost');
+  g.dataset.code = p ? p.code : '';
+  if (!p) { g.innerHTML = ''; return; }
+  const r = p.w && p.h ? p.w / p.h : (p.type === 'p' ? 0.8 : 9 / 16);
+  g.innerHTML = `<div class="crop big${p.src === 'tt' ? ' ttcard' : ''}" style="--r:${r}">${p.src === 'tt' ? '<i class="tt-play"></i>' : ''}</div>`;
+  if (!p.thumb) return;
+  const put = (u) => { if (g.dataset.code !== p.code) return; const img = new Image(); img.alt = ''; img.src = u; g.firstElementChild?.append(img); };
+  const u = thumbMem.get(p.thumb);
+  if (u) put(u); else thumbUrl(p.thumb).then(put).catch(() => {});
+}
+function setupSwipe() {
+  const scr = $('#screen'), frame = $('.screen-frame'), ghost = $('#sGhost');
+  let drag = null, busy = false, swallow = false;
+  const toggleSheet = (open) => {
+    scr.classList.toggle('sheet', open);
+    $('#sSheet').setAttribute('aria-expanded', String(open));
+  };
+  $('#sSheet').addEventListener('click', () => toggleSheet(!scr.classList.contains('sheet')));
+  $('.s-head').addEventListener('click', (e) => { if (isMobile() && !e.target.closest('a, button')) toggleSheet(!scr.classList.contains('sheet')); });
+  $('#sMClose').addEventListener('click', () => closeScreen());
+  // Na een veeg geen klik doorlaten (anders start of pauzeert de video); met open vel sluit een tik het vel.
+  frame.addEventListener('click', (e) => {
+    if (swallow) { e.stopPropagation(); e.preventDefault(); return; }
+    if (scr.classList.contains('sheet')) { e.stopPropagation(); e.preventDefault(); toggleSheet(false); }
+  }, true);
+  frame.addEventListener('pointerdown', (e) => {
+    if (!isMobile() || e.pointerType === 'mouse' || busy || scr.classList.contains('sheet')) return;
+    if (e.target.closest('.vp-bar, .vp-ui button')) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), axis: null, dir: 0, dy: 0, next: null };
+  });
+  frame.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      drag.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
+      if (drag.axis === 'y') try { frame.setPointerCapture(e.pointerId); } catch {}
+    }
+    if (drag.axis !== 'y') return;
+    const dir = dy < 0 ? 1 : -1;
+    if (dir !== drag.dir) {
+      drag.dir = dir; drag.next = state.list[state.openIdx + dir] || null; ghostFill(drag.next);
+      // Afstand tussen de middens: de buurpost sluit direct aan op de huidige, ook bij liggende video's.
+      const nh = ghost.firstElementChild ? ghost.firstElementChild.offsetHeight : frame.offsetHeight;
+      drag.D = Math.min(frame.offsetHeight, $('#sCrop').offsetHeight / 2 + nh / 2 + 28);
+    }
+    drag.dy = drag.next ? dy : dy * 0.25;   // aan het begin of eind van de lijst: veert terug
+    frame.style.transform = `translateY(${drag.dy}px)`;
+    ghost.classList.toggle('on', !!drag.next);
+    ghost.style.transform = `translateY(${drag.dy + dir * drag.D}px)`;
+  });
+  const end = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null;
+    if (d.axis !== 'y') return;
+    swallow = true; setTimeout(() => { swallow = false; }, 400);
+    const v = Math.abs(d.dy) / Math.max(1, performance.now() - d.t);
+    const go = !!d.next && e.type !== 'pointercancel' && (Math.abs(d.dy) > d.D * 0.22 || (v > 0.5 && Math.abs(d.dy) > 48));
+    busy = true;
+    scr.classList.add('anim');
+    frame.style.transform = go ? `translateY(${-d.dir * d.D}px)` : '';
+    ghost.style.transform = go ? 'translateY(0)' : `translateY(${d.dir * d.D}px)`;
+    setTimeout(() => {
+      scr.classList.remove('anim');
+      if (go) openPost(state.openIdx + d.dir);
+      frame.style.transform = '';
+      // Eén frame later de buurpost weghalen: dan staat de nieuwe post er al.
+      requestAnimationFrame(() => requestAnimationFrame(() => { ghost.classList.remove('on'); ghost.style.transform = ''; busy = false; }));
+    }, 270);
+  };
+  frame.addEventListener('pointerup', end);
+  frame.addEventListener('pointercancel', end);
 }
 
 /* ---------- Toast ---------- */
@@ -2275,6 +2371,7 @@ function bind() {
   idx.addEventListener('mouseleave', hidePeek);
 
   $('#sClose').addEventListener('click', () => closeScreen());
+  setupSwipe();
   $('#sPrev').addEventListener('click', () => openPost(state.openIdx - 1));
   $('#sNext').addEventListener('click', () => openPost(state.openIdx + 1));
   $('#sColls').addEventListener('click', (e) => {

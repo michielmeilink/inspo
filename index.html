@@ -92,14 +92,23 @@
   <div id="screen" class="screen" hidden role="dialog" aria-modal="true" aria-label="Post bekijken">
     <button id="sPrev" class="nav prev" aria-label="Vorige">‹</button>
     <div class="screen-frame"><div class="crop big" id="sCrop"></div></div>
+    <!-- Mobiel: de buurpost die meeschuift tijdens het vegen, en de bovenbalk -->
+    <div id="sGhost" class="screen-ghost" aria-hidden="true"></div>
+    <div class="m-top">
+      <button id="sMClose" class="m-close" aria-label="Sluit">&times;</button>
+      <span id="sMPos" class="dim small"></span>
+    </div>
     <aside class="screen-info">
+      <button id="sSheet" class="m-handle" aria-label="Meer info" aria-expanded="false"><i></i></button>
       <div class="screen-top">
         <span id="sPos" class="dim small"></span>
         <button id="sClose" class="text">sluit <kbd>esc</kbd></button>
       </div>
-      <a id="sOwner" class="owner" target="_blank" rel="noopener"></a>
-      <div id="sMeta" class="dim small"></div>
-      <div id="sColls" class="small"></div>
+      <div class="s-head">
+        <a id="sOwner" class="owner" target="_blank" rel="noopener"></a>
+        <div id="sMeta" class="dim small"></div>
+        <div id="sColls" class="small"></div>
+      </div>
       <div id="sAudio" class="small"></div>
       <div id="sPal" class="pal"></div>
       <div id="sLabels" class="labels small"></div>

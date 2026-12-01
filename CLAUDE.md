@@ -120,3 +120,12 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - **Vimeo**: een API voor likes en *Watch later*, met een bestuurbare speler.
 - **Behance**: de openbare API geeft geen nieuwe sleutels meer uit, dus moodboards alleen via de extensie in een ingelogde tab. Vooral beelden, dus een galerijweergave.
 - Nieuwe bronnen volgen hetzelfde patroon als YouTube en TikTok: `src` + `vid`, sleutel `src:id`, en een tak in `who`, `postUrl`, `ownerUrl`, `thumbUrl`, `mountEmbed` en `setupStage`.
+
+## Mobiele viewer (1 dec 2026)
+- Onder 900px is `#screen` een verticale feed: `setupSwipe()` in `app.js`. Verticaal vegen op `.screen-frame` = volgende/vorige post; `#sGhost` toont de buurpost (thumbnail) en schuift mee. De afstand `drag.D` is de halve hoogte van huidige plus volgende post plus 28px, zodat ze aansluiten. Doorschakelen bij 22% van D of een flick (>0,5 px/ms en >48px).
+- Na het wisselen blijft de thumbnail (`.poster`) boven een YouTube/TikTok-iframe tot `playing`, anders zie je een zwarte flits.
+- `.screen-info` is onderin een vel: dicht alleen `.s-head` (account, meta, collecties), hoogte via `--peek`. `#sSheet` of een tik op de kop opent het. Op desktop is `.s-head` `display: contents`.
+- IG-embeds krijgen op mobiel een `.m-shield`, zodat vegen werkt; de eerste tik haalt het schild weg.
+- Sluiten tekent het grid alleen opnieuw als er iets is bewerkt (`state.viewEdited`, gezet in `editPost`). Tegels met een thumbnail in `thumbMem` krijgen meteen `src` en `.in`, zonder opnieuw in te faden.
+- Testen: synthetische `PointerEvent`s met `pointerType: 'touch'` op `.screen-frame`; de muis van de testbrowser telt niet als touch.
+
