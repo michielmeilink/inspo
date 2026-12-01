@@ -973,7 +973,7 @@ function mountPlayer(crop, p, m, idx) {
   wrap.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'play') togglePlay();
-    else if (act === 'mute') { v.muted = !v.muted; store.set('muted', v.muted); }
+    else if (act === 'mute') { v.muted = !v.muted; if (!isMobile()) store.set('muted', v.muted); }
     else if (act === 'rate') {
       const rates = [1, 0.5, 0.25, 2];
       v.playbackRate = rates[(rates.indexOf(v.playbackRate) + 1) % rates.length];
@@ -1004,7 +1004,8 @@ function mountPlayer(crop, p, m, idx) {
   wrap.addEventListener('pointermove', wake);
   wake();
 
-  v.muted = store.get('muted', false);
+  // Op mobiel altijd gedempt starten, zodat afspelen meteen mag; geluid aan blijft per video.
+  v.muted = isMobile() ? true : store.get('muted', false);
   v.src = it.video;
   syncUi();
   v.play().catch(() => { v.muted = true; v.play().catch(syncUi); });
@@ -1529,7 +1530,7 @@ class FrameMedia extends EventTarget {
     f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     f.title = this.kind === 'yt' ? 'YouTube-speler' : 'TikTok-speler';
     if (this.kind === 'yt') {
-      f.src = `${FRAME_ORIGIN.yt}/embed/${encodeURIComponent(this.vid)}?enablejsapi=1&autoplay=1&controls=0&rel=0&playsinline=1`
+      f.src = `${FRAME_ORIGIN.yt}/embed/${encodeURIComponent(this.vid)}?enablejsapi=1&autoplay=1&mute=${this._muted ? 1 : 0}&controls=0&rel=0&playsinline=1`
         + `&iv_load_policy=3&cc_load_policy=0&disablekb=1&fs=0&loop=1&playlist=${encodeURIComponent(this.vid)}&origin=${encodeURIComponent(location.origin)}`;
       // Handdruk: blijf 'listening' sturen tot de speler 'onReady' meldt.
       f.addEventListener('load', () => {
@@ -1542,7 +1543,7 @@ class FrameMedia extends EventTarget {
       });
     } else {
       // TikTok zonder eigen bediening: onze tijdlijn en sneltoetsen sturen de speler via postMessage.
-      f.src = `${FRAME_ORIGIN.tt}/player/v1/${encodeURIComponent(this.vid)}?autoplay=1&loop=1&controls=0&progress_bar=0&play_button=0`
+      f.src = `${FRAME_ORIGIN.tt}/player/v1/${encodeURIComponent(this.vid)}?autoplay=1&muted=${this._muted ? 1 : 0}&loop=1&controls=0&progress_bar=0&play_button=0`
         + '&volume_control=0&fullscreen_button=0&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0';
     }
     this.host.append(f);
@@ -2019,7 +2020,6 @@ function mountEmbed(crop, p, force = false) {
   if (crop.classList.contains('big') && isMobile()) {
     const sh = document.createElement('div');
     sh.className = 'm-shield';
-    sh.addEventListener('click', () => sh.remove());
     crop.append(sh);
   }
   frames.set(f.contentWindow, rec);
