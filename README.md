@@ -72,17 +72,25 @@ Daarna haalt elke sync alleen nieuwe likes op. De sync start niet automatisch, o
 
 De speler is de officiële YouTube-speler met de eigen tijdlijn en dezelfde sneltoetsen als bij Instagram. Bij pauze toont YouTube altijd zijn eigen balk met titel en andere video's; dat is niet uit te zetten. Sommige video's mogen niet ingesloten worden (vaak muziekclips); die open je met *open in youtube*.
 
-## TikTok (favorieten)
+## TikTok (favorieten en collecties)
 
-TikTok heeft geen openbare API voor favorieten. Daarom gaan ze via je TikTok-gegevens:
+TikTok werkt net als Instagram: de **sync** (linksonder, en automatisch elke 6 uur) haalt je favorieten en al je collecties op, met echte thumbnails. Een API is er niet; de extensie leest je eigen favorieten- en collectiepagina's, zoals jij ze ziet.
 
-1. In de TikTok-app: Profiel → menu (☰) → *Instellingen en privacy* → *Account* → *Je gegevens downloaden*.
-2. Kies formaat **JSON** en vraag het bestand aan. Het duurt een paar uur tot een paar dagen voordat het klaarstaat.
-3. Download het bestand en sleep het (zip of `user_data_tiktok.json`) op het dashboard, of gebruik *importeer*.
+**Eenmalig**
+1. Herlaad de extensie in `chrome://extensions` (versie 1.3.0 of hoger). Chrome vraagt toestemming voor tiktok.com.
+2. Log in op tiktok.com in dezelfde Chrome.
+3. Klik op **sync**. Tijdens het TikTok-deel opent er een klein Chrome-venster met TikTok. Dat scrollt rustig door je favorieten en daarna door elke collectie. Laat het open; na de sync gaat het vanzelf dicht. De eerste keer duurt het een tijdje (honderden posts en ruim 30 collecties). Daarna komen alleen nog nieuwe posts binnen.
 
-Alleen je favorieten komen erin, je likes niet. TikTok-collecties zitten niet in de export; gebruik daarvoor tags. Wil je nieuwe favorieten toevoegen, vraag dan opnieuw een export aan en importeer die; dubbele posts worden overgeslagen.
+**Goed om te weten**
+- Collecties met dezelfde naam op Instagram en TikTok (bijvoorbeeld "Food") worden in inspo één collectie. Met het filter *bron* in de zijbalk splits je ze weer.
+- Nieuwe favorieten krijgen de datum van de sync als opslagdatum (TikTok toont die datum niet). Posts uit een eerdere export houden hun datum.
+- In instellingen staat de collectiecontrole: per collectie wat TikTok meldt en wat inspo heeft. Video's die van TikTok zijn verwijderd, ontbreken; dat zie je daar.
+- Verwijder je een video uit een collectie op TikTok, dan blijft hij in inspo staan. De collectiecontrole meldt dat.
+- Ben je niet ingelogd op TikTok, dan stopt alleen het TikTok-deel met een melding. Instagram synct gewoon door.
 
-TikTok geeft geen thumbnails vrij. De tegels tonen daarom de officiële TikTok-speler, ingezoomd tot alleen het beeld. Kleuranalyse en AI-labels werken daardoor niet voor TikToks. De eerste keer kan TikTok in een tegel om cookies vragen; kies *Optionele cookies weigeren*, daarna verdwijnt de melding. Afspelen gebeurt met dezelfde tijdlijn en sneltoetsen. Reageert de TikTok-speler niet binnen 5 seconden, dan kun je direct in de TikTok-speler klikken.
+De oude route werkt nog: een TikTok-export (Profiel → ☰ → *Instellingen en privacy* → *Account* → *Je gegevens downloaden*, formaat JSON) kun je op het dashboard slepen. Dubbele posts worden overgeslagen.
+
+Afspelen gebeurt met de officiële TikTok-speler, met dezelfde tijdlijn en sneltoetsen. De eerste keer kan TikTok in de speler om cookies vragen; kies *Optionele cookies weigeren*. Reageert de speler niet binnen 5 seconden, dan klik je direct in de TikTok-speler.
 
 ## Zoeken en filteren
 
@@ -109,3 +117,11 @@ Zonder token kun je alleen kijken, niet opslaan: de site leest dan `data.enc` va
 ```bash
 python3 -m http.server 8765
 ```
+
+## Tests
+
+```bash
+cd tests && npm install && cd ..
+node tests/run.mjs
+```
+De tests draaien de app in een headless Chromium (Playwright) met een testdatabase, een nagebootste extensie en een nagebootste GitHub. `data.enc` en `thumbs/` worden daarbij nooit gelezen.

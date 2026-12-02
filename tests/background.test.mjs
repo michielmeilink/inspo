@@ -1,0 +1,154 @@
+// Task 2: extension/background.js met een nagebootste chrome-API. executeScript voert de func écht uit
+// in een headless pagina die TikTok nabootst: tabs die pas na een klik laden, oneindig scrollen en lazy covers.
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { launch, test, eq, ok } from './lib.mjs';
+
+const read = (f) => readFileSync(new URL('../extension/' + f, import.meta.url), 'utf8');
+
+// Een nagebootste TikTok-pagina. n video's per lijst, 12 tegels per "pagina", covers pas na in beeld komen.
+function fakeTikTok({ url, loggedIn = true, favs = 40, colls = [], collVids = {} }) {
+  const u = new URL(url);
+  const nav = loggedIn ? '<a data-e2e="nav-profile" href="/@me">Profiel</a>' : '<a data-e2e="nav-profile" href="/profile">Profiel</a><button data-e2e="top-login-button">Inloggen</button>';
+  const cm = u.pathname.match(/\/collection\/.*-(\d+)$/);
+  const list = cm ? (collVids[cm[1]] || []) : Array.from({ length: favs }, (_, i) => String(7700000000000000000n + BigInt(i)));
+  const kind = cm ? 'collection' : 'favorites';
+  return `<!doctype html><meta charset="utf-8"><body style="margin:0">${nav}<div id="root"></div>
+<script>
+const LIST=${JSON.stringify(list)}, COLLS=${JSON.stringify(colls)}, KIND=${JSON.stringify(kind)}, PROFILE=${JSON.stringify(u.pathname === '/@me')};
+const root=document.getElementById('root');
+let shown=0;
+function tile(v,i){return '<div style="height:400px" data-e2e="'+KIND+'-item"><a href="https://www.tiktok.com/@acc'+(i%3)+'/video/'+v+'"><picture><img alt="cap '+v+'  gemaakt door x" src="data:image/gif;base64,R0lGOD" data-real="https://p16.tiktokcdn-eu.com/c/'+v+'~tplv-tiktokx-origin.image?x-expires=1"></picture></a></div>';}
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const im=e.target;im.src=im.dataset.real;io.unobserve(im);}}));
+function more(){const box=document.getElementById('list');if(!box)return;const add=LIST.slice(shown,shown+12);add.forEach((v,j)=>box.insertAdjacentHTML('beforeend',tile(v,shown+j)));shown+=add.length;box.querySelectorAll('img[data-real]').forEach(im=>{if(im.src.startsWith('data:'))io.observe(im);});}
+function showFavs(){root.innerHTML='<button data-e2e="sub-tab-posts">Berichten</button><button data-e2e="sub-tab-collections">Collecties</button><div id="list" data-e2e="favorites-item-list"></div>';shown=0;more();
+  document.querySelector('[data-e2e="sub-tab-collections"]').onclick=()=>{root.innerHTML='<div data-e2e="collection-item-list">'+COLLS.map(c=>'<div style="height:300px" data-e2e="collection-item"><a href="https://www.tiktok.com/@me/collection/'+encodeURIComponent(c.name)+'-'+c.id+'"><p>'+c.name+'</p><p>'+c.count+(c.count===1?' video':" video's")+'</p></a></div>').join('')+'</div>';};}
+if (KIND==='collection'){root.innerHTML='<div id="list" data-e2e="collection-item-list"></div>';more();}
+else if (PROFILE){root.innerHTML='<button data-e2e="favorites-tab">Favorieten</button>';document.querySelector('[data-e2e="favorites-tab"]').onclick=()=>setTimeout(showFavs,300);}
+addEventListener('scroll',()=>{if(innerHeight+scrollY>=document.documentElement.scrollHeight-50)setTimeout(more,150);});
+</script>`;
+}
+
+// Nagebootste chrome-API rond één Playwright-pagina.
+function fakeChrome(page, site) {
+  const listeners = new Set();
+  const calls = { windows: 0, removed: 0, fetched: [] };
+  const tab = { id: 7, url: '' };
+  const load = async (url) => {
+    tab.url = url;
+    await page.goto('about:blank');   // verse document-context, zoals een echte navigatie
+    await page.setContent(fakeTikTok({ url, ...site }));
+    setTimeout(() => listeners.forEach(l => l(tab.id, { status: 'complete' })), 10);
+  };
+  const chrome = {
+    runtime: { getManifest: () => JSON.parse(read('manifest.json')), onMessage: { addListener() {} } },
+    tabs: {
+      query: async () => [], get: async (id) => { if (id !== tab.id || calls.removed) throw new Error('weg'); return tab; },
+      create: async ({ url }) => { await load(url); return tab; },
+      update: async (id, { url }) => { if (url) await load(url); return tab; },
+      onUpdated: { addListener: (l) => listeners.add(l), removeListener: (l) => listeners.delete(l) },
+    },
+    windows: {
+      create: async ({ url }) => { calls.windows++; calls.removed = 0; await load(url); return { id: 99, tabs: [tab] }; },
+      remove: async () => { calls.removed++; },
+    },
+    scripting: {
+      executeScript: async ({ func, args = [], world }) => {
+        if (world === 'MAIN') throw new Error('MAIN-wereld is niet toegestaan op TikTok');
+        const result = await page.evaluate(`(${func.toString()})(...${JSON.stringify(args)})`);
+        return [{ result }];
+      },
+    },
+  };
+  return { chrome, calls, tab };
+}
+
+async function loadBackground(page, site) {
+  const { chrome, calls, tab } = fakeChrome(page, site);
+  const ctx = { chrome, console, setTimeout, clearTimeout, URL, fetch: async (u) => { calls.fetched.push(u); return new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg' } }); }, btoa, atob, Response };
+  ctx.self = ctx;
+  ctx.importScripts = (...files) => files.forEach(f => vm.runInContext(read(f), ctx, { filename: f }));
+  vm.createContext(ctx);
+  vm.runInContext(read('background.js'), ctx, { filename: 'background.js' });
+  ctx.ttPause = () => new Promise(r => setTimeout(r, 250));   // sneller dan echt (1,2–2,5 s), trager dan het laden in de nep-pagina
+  return { h: vm.runInContext('handlers', ctx), calls, tab };
+}
+
+export async function run() {
+  const browser = await launch();
+  const fresh = async (site = {}) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 1000 } });
+    return { page, ...(await loadBackground(page, site)) };
+  };
+  try {
+    console.log('background.js — TikTok-commando\'s');
+    await test('manifest: versie 1.3.0, TikTok-hosts, tiktok.js aanwezig', async () => {
+      const m = JSON.parse(read('manifest.json'));
+      eq(m.version, '1.3.0');
+      for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
+        ok(m.host_permissions.includes(h), 'mist ' + h);
+      ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));
+    });
+    await test('ttCollections: profiel + alle collecties, via favorieten → subtab', async () => {
+      const colls = Array.from({ length: 34 }, (_, i) => ({ id: String(7300000000000000000n + BigInt(i)), name: 'C' + i, count: i + 1 }));
+      const { h, calls } = await fresh({ colls });
+      const r = await h.ttCollections({});
+      eq(r.profile, 'https://www.tiktok.com/@me');
+      eq(r.collections.length, 34);
+      eq(r.collections[3], { id: '7300000000000000003', name: 'C3', count: 4, url: 'https://www.tiktok.com/@me/collection/C3-7300000000000000003' });
+      eq(calls.windows, 1, 'eigen venster');
+    });
+    await test('ttCollections: uitgelogd → foutcode login', async () => {
+      const { h } = await fresh({ loggedIn: false });
+      let code = null;
+      try { await h.ttCollections({}); } catch (e) { code = e.code; }
+      eq(code, 'login');
+    });
+    await test('ttList: favorieten helemaal doorlopen, alle covers echt, complete', async () => {
+      const { h } = await fresh({ favs: 40 });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' });
+      eq(r.tiles.length, 40);
+      eq(r.complete, true);
+      ok(r.tiles.every(t => /^https:\/\/.*origin\.image/.test(t.cover)), 'covers: ' + r.tiles.filter(t => !t.cover).length + ' leeg');
+      eq(r.tiles[0].caption, 'cap 7700000000000000000');
+    });
+    await test('ttList: incrementeel stopt na 12 bekende op rij', async () => {
+      const { h } = await fresh({ favs: 60 });
+      const known = Array.from({ length: 60 }, (_, i) => String(7700000000000000000n + BigInt(i))).slice(5);
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites', known });
+      ok(r.tiles.length >= 17 && r.tiles.length < 60, 'gelezen: ' + r.tiles.length);
+      eq(r.complete, false);
+    });
+    await test('ttList: max begrenst', async () => {
+      const { h } = await fresh({ favs: 60 });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites', max: 20 });
+      ok(r.tiles.length >= 20 && r.tiles.length < 60, 'gelezen: ' + r.tiles.length);
+    });
+    await test('ttList: collectiepagina rechtstreeks op adres', async () => {
+      const { h } = await fresh({ collVids: { '7000000000000000203': ['7000000000000000103', '7000000000000000104'] } });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me/collection/Home-7000000000000000203' });
+      eq(r.tiles.map(t => t.vid), ['7000000000000000103', '7000000000000000104']);
+      eq(r.complete, true);
+    });
+    await test('ttList: lege collectie geeft na wachten een lege, complete lijst', async () => {
+      const { h } = await fresh({ collVids: {} });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me/collection/Leeg-123' , wait: 1500 });
+      eq(r.tiles.length, 0); eq(r.complete, true);
+    });
+    await test('ttClose: sluit het TikTok-venster', async () => {
+      const { h, calls } = await fresh({});
+      await h.ttCollections({}).catch(() => {});
+      await h.ttClose({});
+      eq(calls.removed, 1);
+    });
+    await test('bytes: TikTok-CDN toegestaan, andere host geweigerd', async () => {
+      const { h, calls } = await fresh({});
+      const r = await h.bytes({ url: 'https://p16-common-sign.tiktokcdn-eu.com/a~tplv-tiktokx-origin.image?x=1' });
+      ok(r.b64 && r.mime === 'image/jpeg');
+      eq(calls.fetched.length, 1);
+      let code = null;
+      try { await h.bytes({ url: 'https://evil.example.com/a.jpg' }); } catch (e) { code = e.code; }
+      eq(code, 'host');
+    });
+  } finally { await browser.close(); }
+}

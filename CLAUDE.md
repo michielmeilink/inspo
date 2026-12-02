@@ -24,7 +24,7 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
 
 ## Datamodel (ontsleuteld)
 ```js
-db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt }
+db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt, ttSyncedAt, collCheck }
 Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collections: [], tags: [], note,
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
          audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, cv /* versie kleuranalyse */,
@@ -74,8 +74,34 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - Ondertitels: `cc_load_policy=0` in de embed-URL is niet genoeg. `FrameMedia._noCaptions()` stuurt `unloadModule('captions')` bij onReady en bij elke start van afspelen. Getest: werkt.
   - Thumbnails: `p.thumb = 'yt:<id>'` of `'yts:<id>'` (short). `thumbUrl` haalt dan `i.ytimg.com/vi/<id>/hqdefault.jpg` op (CORS open) en snijdt de zwarte balken eraf. Er gaat niets naar de repo. Kleur en AI-labels werken gewoon.
   - `runAllSync` (knop linksonder): eerst YouTube-inloggen, want de pop-up moet direct na de klik; daarna de Instagram-sync als de extensie er is, dan YouTube.
-- **TikTok**: interne API is ondertekend (X-Bogus/X-Gnarly); die aanroepen is door de auto-mode classifier geblokkeerd als omzeiling. **Niet opnieuw proberen.** Route is de data-export: `parseTikTok` zoekt lijsten met "favorite" in de sleutel, met `Link` en `Date` (UTC). Likes (`Like List` → `ItemFavoriteList`) slaat hij over door alleen de directe ouder-key en de key zelf te testen. Niet het hele pad: de hoofdsectie van de echte export heet `Likes and Favorites`. Daardoor werd eerst alles overgeslagen. oEmbed van TikTok geeft geen thumbnail of auteur meer, dus TikToks hebben geen `thumb`.
-  - Tegel: een kaart zonder iframe (`.crop.ttcard`, afspeelteken en opslagdatum). Eerst stond er per tegel een `player/v1`-iframe; met honderden TikToks blokkeerde TikTok (Akamai) daarop het IP-adres met "Access Denied", ook voor losse spelers (30 nov 2026). **Nooit meer spelers in het grid.** Alleen de geopende post krijgt één speler.
+- **TikTok** (sync gebouwd 2 dec 2026, extensie 1.3.0): de extensie **leest Michiels eigen pagina's** op tiktok.com (favorieten en collecties), zoals ze voor hem zichtbaar zijn. Er worden geen API-aanroepen gedaan.
+  - De interne API is ondertekend (X-Bogus/X-Gnarly). Die aanroepen is door de auto-mode classifier geblokkeerd als omzeiling. **Niet opnieuw proberen.** Ook geen `world: 'MAIN'` op TikTok en geen code in TikToks pagina hangen.
+  - **Selectors** staan alleen in `extension/tiktok.js`: `ttReadTiles` (`[data-e2e="favorites-item"]`/`"collection-item"`, link `/@owner/video/<id>`, caption = `img.alt` zonder " gemaakt door …", cover = `img[src]` met `tplv-tiktokx-origin` of anders de `srcset`, alleen https), `ttReadCollections` (overzicht, `{id, name, count, url}`), `ttProfile`, `ttScrollStep`, `ttClick` en `ttLoggedOut`. Verandert TikTok zijn opmaak, dan pas je alleen dit bestand aan en de fixtures in `tests/tiktok.test.mjs`.
+  - **Gedrag van TikToks pagina** (2 dec 2026 gezien):
+    - `?tab=favorites` in de URL opent de tab níét; de extensie klikt `[data-e2e="favorites-tab"]`.
+    - Het collectie-overzicht heeft geen eigen URL. Het opent met `focus()` + `click()` op `[data-e2e="sub-tab-collections"]`, maar pas als Favorieten geladen is. Daarom probeert de extensie het tot 3 keer.
+    - Collectiepagina's openen direct via hun URL, maar tonen geen aantal.
+    - Covers laden lazy (een `data:`-gif tot de tegel in beeld is) en de lijst is oneindig scrollen. Beide werken alleen in een **zichtbaar** tabblad. Daarom opent de extensie een eigen klein, niet-gefocust venster (`ttTab`), scrolt per 0,8 schermhoogte en sluit het venster met `ttClose`.
+  - **Extensie-commando's**:
+    - `ttCollections` → `{profile, collections}`;
+    - `ttList({url, known, max})` → `{tiles, complete}`. Favorieten = `profile + '?tab=favorites'`. Incrementeel stopt hij na 12 bekende op rij;
+    - `ttClose`;
+    - `bytes` accepteert ook `tiktokcdn(-eu|-us).com`.
+  - **Dashboard** (`syncTikTok`, blok "TikTok-sync" in `app.js`): draait in `runSync` na Instagram, alleen bij extensie ≥ 1.3.0 (`ttSupported`).
+    - Volgorde: eerst de favorieten, dan de collecties, gegroepeerd op naam. Er bestaan twee echte collecties "Colombia"; hun aantallen worden opgeteld.
+    - Een collectie wordt overgeslagen als het lokale aantal tt-posts gelijk is aan wat TikTok meldt en alle posts een thumbnail hebben.
+    - Thumbnails: `thumbName('tt:'+vid)`, met dezelfde batches van 40 als Instagram.
+    - `db.ttSyncedAt` is los van `syncedAt`. "alles opnieuw synchroniseren" wist ze allebei.
+    - Een TikTok-fout (bijv. `login`) wordt `sync.lastError = 'tiktok: …'`; het Instagram-werk blijft bewaard.
+  - **Collecties samengevoegd** (besluit van Michiel): een TikTok- en een Instagram-collectie met dezelfde naam zijn één inspo-collectie.
+    - Les: de vroege stop van Instagram (`have()`) telt daarom alleen `!p.src`. Anders telt "Food" de TikToks mee en stopt de Instagram-walk te vroeg.
+    - TikTok telt alleen `src === 'tt'`.
+    - De collectiecontrole heeft rijen met `src: 'tt'` en `collCheckHtml` toont "TikTok meldt …".
+  - **Nieuwe favorieten** krijgen `savedAt` = synctijd min de positie; TikTok toont geen opslagdatum. De export-route (`parseTikTok`, zie hieronder) blijft werken en geeft echte datums.
+  - **Tegel**: met `thumb` een gewone thumbnail. Zonder `thumb` een kaart zonder iframe (`.crop.ttcard`).
+    - Eerst stond er per tegel een `player/v1`-iframe. Met honderden TikToks blokkeerde TikTok (Akamai) daarop het IP-adres met "Access Denied", ook voor losse spelers (30 nov 2026). **Nooit meer spelers in het grid.** Alleen de geopende post krijgt één speler.
+  - **Export**: `parseTikTok` zoekt lijsten met "favorite" in de sleutel, met `Link` en `Date` (UTC). Likes (`Like List` → `ItemFavoriteList`) slaat hij over door alleen de directe ouder-key en de key zelf te testen. Niet het hele pad: de hoofdsectie van de echte export heet `Likes and Favorites`.
+  - **Getest** met fixtures, een nagebootste extensie en een nagebootste TikTok-pagina (`tests/`), plus alleen-lezend op Michiels echte pagina (favorieten, 33 van 34 collecties, 49 van 50 covers in Food). Nog niet gedaan: een echte run met de herladen extensie; Michiel doet die, lees daarna de collectiecontrole.
 - **Speler** (`FrameMedia`): een iframe-speler die zich voordoet als `<video>` (currentTime, duration, paused, muted, playbackRate, play/pause, events). Zo werken de tijdlijn, sneltoetsen en knoppen van `mountPlayer` ongewijzigd.
   - YouTube: `youtube-nocookie.com/embed` met `enablejsapi=1&controls=0`, handdruk `{event:'listening'}` tot `onReady`, commando's als JSON-string, status uit `infoDelivery`. Getest: autoplay met geluid, j/k/l/m, snelheid, seek.
   - TikTok: postMessage `{type, value, 'x-tiktok-player': true}`, events `onPlayerReady`, `onStateChange`, `onCurrentTime`, `onMute`, `onPlayerError`. Getest en werkt, maar pas nadat de cookiemelding in de TikTok-iframe is weggeklikt. Daarom: geen `onPlayerReady` binnen 5 s, dan klasse `native` (onze bediening weg, direct in de iframe klikken).
@@ -87,6 +113,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - `bridge.js`: content script op `inspo.michielmeilink.com` en `localhost:8765`, relayt naar de background.
 - `background.js` gebruikt de interne web-API van Instagram met het app-id van instagram.com (`X-IG-App-ID: 936619743392459`), in Michiels eigen sessie.
   - Eerst probeert hij `fetch` direct vanuit de extensie. Bij 401/403 of een antwoord dat geen JSON is, voert hij het verzoek uit in een instagram.com-tab via `chrome.scripting.executeScript({world:'MAIN'})`.
+  - TikTok: zie "Bronnen" hierboven (`tiktok.js`, eigen venster, geïsoleerde wereld).
   - Commando's: `ping`, `media` (`/api/v1/media/{id}/info/`; het id volgt uit de shortcode via base64-decode), `savedPage` (`/api/v1/feed/saved/posts/`), `collections` (`/api/v1/collections/list/`), `collectionPage` (`/api/v1/feed/collection/{id}/posts/`) en `bytes` (CDN-afbeelding als base64, alleen `cdninstagram.com`/`fbcdn.net`; lukt dat direct niet, dan via de instagram.com-tab).
   - Foutcodes: `rate` (429), `login`, `gone`, `http`. Het dashboard toont die als melding.
 - Na een wijziging aan de extensie moet Michiel in `chrome://extensions` op herladen klikken.
@@ -98,6 +125,12 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - Referenties die Michiel zelf gaf: dannygevirtz.com (beeld edge-to-edge) en joannanguyen.com (kale tekstindex). Hij vond het resultaat goed. Houd deze richting aan.
 
 ## Werkwijze en valkuilen
+- **Tests**: `node tests/run.mjs` (eenmalig `cd tests && npm install`). Playwright gebruikt de headless Chromium uit `~/Library/Caches/ms-playwright` (`tests/lib.mjs`). Suites:
+  - `tiktok` (lees-functies tegen fixtures);
+  - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
+  - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd).
+
+  De repo is publiek: gebruik in fixtures nooit echte accounts, video-id's of collecties van Michiel. `node tests/screenshot.mjs <map>` maakt screenshots van de wall.
 - **Lokaal testen**: zet in `.claude/launch.json` van de sessie een python `http.server` op poort 8765 met `-d` naar deze map.
   - Gebruik een **testdatabase**: `state.blob = null; await unlock('testtest123', false)`. De lokale `data.enc` is Michiels echte data.
   - Importeer testdata via `importFiles([new File([json], 'saved_collections.json')])`.

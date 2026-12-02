@@ -1,0 +1,14 @@
+import { launch } from './lib.mjs';
+import { serve, boot, syncNow } from './sync.test.mjs';
+const srv = await serve(); const base = `http://127.0.0.1:${srv.address().port}`;
+const browser = await launch();
+const { page } = await boot(browser, base);
+await page.evaluate(() => { const L = window.__mock.ttList; window.__mock.ttList = async (a) => { const r = await L(a); r.tiles = r.tiles.map(t => t.vid === '333' ? { ...t, cover: '' } : t); return r; }; });
+await syncNow(page);
+await page.evaluate(() => { setView('all'); });
+const out = process.argv[2];
+await page.setViewportSize({ width: 1200, height: 700 }); await page.waitForTimeout(600);
+await page.screenshot({ path: out + '/wall-desktop.png' });
+await page.setViewportSize({ width: 375, height: 760 }); await page.waitForTimeout(600);
+await page.screenshot({ path: out + '/wall-mobile.png' });
+await browser.close(); srv.close();

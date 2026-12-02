@@ -1,0 +1,247 @@
+// Task 3/4: de echte app in headless Chromium, met testdatabase, nagebootste extensie en nagebootste GitHub.
+// data.enc en thumbs/ worden NOOIT geserveerd: de app begint met een lege testdatabase.
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
+import { launch, test, eq, ok } from './lib.mjs';
+
+const ROOT = new URL('..', import.meta.url).pathname;
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png' };
+
+export function serve() {
+  return new Promise((resolve) => {
+    const srv = createServer(async (req, res) => {
+      const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      if (path === '/data.enc' || path.startsWith('/thumbs/') || path.includes('..')) { res.writeHead(404); return res.end(); }
+      try { const body = await readFile(ROOT + (path === '/' ? 'index.html' : path.slice(1))); res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' }); res.end(body); }
+      catch { res.writeHead(404); res.end(); }
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+}
+
+// Nagebootste extensie in de pagina. window.__mock bepaalt de antwoorden; window.__calls telt aanroepen.
+const EXT = (version) => `
+  window.__calls = [];
+  window.__mock = {};
+  let jpeg = null;
+  async function tinyJpeg() {
+    if (jpeg) return jpeg;
+    const c = new OffscreenCanvas(9, 16); const g = c.getContext('2d'); g.fillStyle = '#2a6'; g.fillRect(0, 0, 9, 16);
+    const b = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg' })).arrayBuffer());
+    let s = ''; b.forEach(x => s += String.fromCharCode(x)); return (jpeg = btoa(s));
+  }
+  addEventListener('message', async (e) => {
+    const d = e.data;
+    if (!d || d.__inspo !== 'req' || e.source !== window) return;
+    if (d.cmd === 'hello') return postMessage({ __inspo: 'ready', version: ${JSON.stringify(version)} }, location.origin);
+    window.__calls.push([d.cmd, d.args]);
+    try {
+      const f = window.__mock[d.cmd];
+      if (!f) throw Object.assign(new Error('Niet toegestaan'), { code: 'denied' });
+      const r = d.cmd === 'bytes' ? (await f(d.args), { b64: await tinyJpeg(), mime: 'image/jpeg' }) : await f(d.args);
+      postMessage({ __inspo: 'res', id: d.id, ok: true, ...r }, location.origin);
+    } catch (err) { postMessage({ __inspo: 'res', id: d.id, ok: false, error: err.message, code: err.code || 'error' }, location.origin); }
+  });
+  setTimeout(() => postMessage({ __inspo: 'ready', version: ${JSON.stringify(version)} }, location.origin), 50);
+  localStorage.setItem('insp.gh', JSON.stringify({ owner: 'test', repo: 'test', branch: 'main', token: 'test-token' }));
+`;
+
+// Standaard-scenario: Instagram met 1 post in "Food"; TikTok met 3 favorieten, "Food" (2) en "Home" (1).
+const SCENARIO = `
+  const ig = (code) => ({ code, mt: 2, product: 'clips', owner: 'igacc', caption: 'ig ' + code, takenAt: 1, w: 9, h: 16, dur: 3, thumb: 'https://x.cdninstagram.com/' + code + '.jpg', items: [], audio: null });
+  const tt = (vid, cover = true) => ({ vid, owner: 'acc' + vid, caption: 'cap ' + vid, cover: cover ? 'https://p16.tiktokcdn-eu.com/' + vid + '~tplv-tiktokx-origin.image?x=1' : '' });
+  window.S = { ig, tt };
+  window.__mock = {
+    savedPage: async () => ({ items: [ig('IG1')], next: null }),
+    collections: async () => ({ collections: [{ id: 'c1', name: 'Food', count: 1 }] }),
+    collectionPage: async () => ({ items: [ig('IG1')], next: null }),
+    media: async () => { throw Object.assign(new Error('weg'), { code: 'gone' }); },
+    bytes: async () => ({}),
+    ttCollections: async () => ({ profile: 'https://www.tiktok.com/@me', collections: [
+      { id: '71', name: 'Food', count: 2, url: 'https://www.tiktok.com/@me/collection/Food-71' },
+      { id: '72', name: 'Home', count: 1, url: 'https://www.tiktok.com/@me/collection/Home-72' } ] }),
+    ttList: async ({ url }) => /Food-71/.test(url) ? { tiles: [tt('222'), tt('333')], complete: true }
+      : /Home-72/.test(url) ? { tiles: [tt('111')], complete: true }
+      : { tiles: [tt('222'), tt('333'), tt('111')], complete: true },
+    ttClose: async () => ({}),
+  };
+`;
+
+export async function boot(browser, base, { version = '1.3.0' } = {}) {
+  const page = await browser.newPage();
+  const errors = [], commits = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(EXT(version));
+  await page.route('https://api.github.com/**', async (route) => {
+    const req = route.request(), u = req.url(), m = req.method();
+    if (/\/contents\/data\.enc/.test(u) && m === 'GET') return route.fulfill({ status: 404, body: '{}' });
+    if (/\/contents\//.test(u) && m === 'PUT') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: { sha: 'put' } }) });
+    if (/\/git\/blobs/.test(u)) { const b = JSON.parse(req.postData()); commits.push('blob'); return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ sha: 'b' + b.content.length }) }); }
+    if (/\/git\/trees/.test(u)) { const b = JSON.parse(req.postData()); commits.push(...b.tree.map(t => t.path)); }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: 's', object: { sha: 's' }, tree: { sha: 't' } }) });
+  });
+  await page.route(/raw\.githubusercontent\.com|fonts\.(googleapis|gstatic)\.com|accounts\.google\.com|jsdelivr|instagram\.com|tiktok\.com/, r => r.fulfill({ status: 404, body: '' }));
+  await page.goto(base + '/index.html');
+  await page.evaluate(SCENARIO);
+  await page.waitForFunction(() => typeof unlock === 'function' && ext.ready);
+  await page.evaluate(async () => { state.blob = null; await unlock('testtest123', false); });
+  return { page, errors, commits };
+}
+export const syncNow = (page) => page.evaluate(async () => { await runSync(); return { err: sync.lastError }; });
+const db = (page, f) => page.evaluate(f);
+
+export async function run() {
+  const srv = await serve();
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const browser = await launch();
+  try {
+    console.log('app.js — TikTok in de sync');
+    await test('eerste sync: TikTok-posts, thumbnails, collecties, export-datum blijft, controle, venster dicht', async () => {
+      const { page, errors, commits } = await boot(browser, base);
+      await page.evaluate(() => addTikToks(state.db, [{ vid: '111', url: 'https://www.tiktok.com/@x/video/111', savedAt: 1700000000000 }]));
+      const r = await syncNow(page);
+      eq(r.err, '');
+      const d = await db(page, () => ({ p: state.db.posts, colls: state.db.collections, check: state.db.collCheck, tt: state.db.ttSyncedAt, calls: window.__calls.map(c => c[0]) }));
+      eq(d.p['tt:222'].src, 'tt');
+      ok(/^[0-9a-f]{24}$/.test(d.p['tt:222'].thumb), 'thumb ' + d.p['tt:222'].thumb);
+      eq(d.p['tt:222'].owner, 'acc222');
+      eq(d.p['tt:222'].caption, 'cap 222');
+      eq(d.p['tt:111'].savedAt, 1700000000000, 'export-datum');
+      eq(d.p['tt:111'].owner, 'acc111');
+      ok(d.p['tt:111'].thumb, 'export-post krijgt thumb');
+      ok(d.p['tt:333'].collections.includes('Food'), 'tt:333 in Food');
+      ok(d.p['tt:111'].collections.includes('Home'), 'tt:111 in Home');
+      ok(d.p.IG1.collections.includes('Food'), 'IG1 in Food');
+      eq(d.colls.filter(c => c === 'Food').length, 1, 'Food één keer');
+      const food = d.check.colls.find(c => c.src === 'tt' && c.name === 'Food');
+      eq([food.ig, food.local], [2, 2]);
+      ok(d.check.colls.find(c => c.src === 'tt' && c.name === 'Home'), 'Home-rij');
+      ok(d.check.colls.find(c => !c.src && c.name === 'Food'), 'IG-rij blijft');
+      ok(d.tt > 0, 'ttSyncedAt');
+      ok(d.calls.includes('ttClose'), 'venster gesloten');
+      ok(commits.filter(p => p.startsWith('thumbs/')).length >= 4, 'thumbs gecommit: ' + commits.length);
+      ok(commits.includes('data.enc'), 'data.enc gecommit');
+      eq(errors, []);
+    });
+    await test('samengevoegde collectie: Instagram-telling negeert TikToks (IG-walk stopt niet te vroeg)', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.collections = async () => ({ collections: [{ id: 'c1', name: 'Food', count: 2 }] });
+        window.__mock.collectionPage = async ({ maxId }) => maxId === 'p2' ? { items: [S.ig('IG2')], next: null } : { items: [S.ig('IG1')], next: 'p2' };
+        window.__calls = [];
+      });
+      await syncNow(page);
+      const d = await db(page, () => ({ ig2: state.db.posts.IG2, pages: window.__calls.filter(c => c[0] === 'collectionPage').map(c => c[1].maxId || null) }));
+      eq(d.pages, [null, 'p2'], 'IG-pagina\'s');
+      ok(d.ig2 && d.ig2.collections.includes('Food'), 'IG2 in Food');
+    });
+    await test('incrementeel: TikTok-collectie met juist aantal wordt niet opnieuw doorlopen; favorieten krijgen known', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => { window.__calls = []; });
+      await syncNow(page);
+      const calls = await db(page, () => window.__calls.filter(c => c[0] === 'ttList').map(c => c[1]));
+      eq(calls.length, 1, 'alleen favorieten: ' + JSON.stringify(calls.map(c => c.url)));
+      eq([...calls[0].known].sort(), ['111', '222', '333']);
+    });
+    await test('twee TikTok-collecties met dezelfde naam tellen samen', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => {
+        window.__mock.ttCollections = async () => ({ profile: 'https://www.tiktok.com/@me', collections: [
+          { id: '81', name: 'Colombia', count: 1, url: 'https://www.tiktok.com/@me/collection/Colombia-81' },
+          { id: '82', name: 'Colombia', count: 1, url: 'https://www.tiktok.com/@me/collection/Colombia-82' } ] });
+        window.__mock.ttList = async ({ url }) => /-81/.test(url) ? { tiles: [S.tt('501')], complete: true } : /-82/.test(url) ? { tiles: [S.tt('502')], complete: true } : { tiles: [S.tt('501'), S.tt('502')], complete: true };
+      });
+      await syncNow(page);
+      const row = await db(page, () => state.db.collCheck.colls.filter(c => c.src === 'tt' && c.name === 'Colombia'));
+      eq(row.length, 1, 'één rij');
+      eq([row[0].ig, row[0].local, row[0].extra], [2, 2, []]);
+      await page.evaluate(() => { window.__calls = []; });
+      await syncNow(page);
+      eq(await db(page, () => window.__calls.filter(c => c[0] === 'ttList').length), 1, 'tweede sync: geen collectie-walk');
+    });
+    await test('niet ingelogd op TikTok: fout met "tiktok:", Instagram-resultaat bewaard', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { window.__mock.ttCollections = async () => { throw Object.assign(new Error('Log in op tiktok.com in deze browser en probeer het opnieuw.'), { code: 'login' }); }; });
+      const r = await syncNow(page);
+      ok(/^tiktok: Log in/.test(r.err), 'fout: ' + r.err);
+      ok(await db(page, () => !!state.db.posts.IG1 && !!state.db.syncedAt && !state.db.ttSyncedAt), 'IG bewaard, TikTok niet als klaar gemarkeerd');
+      eq(await db(page, () => window.__calls.some(c => c[0] === 'ttClose')), true, 'venster toch dicht');
+    });
+    await test('cover ontbreekt: post zonder thumb; volgende sync vult hem aan', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { const L = window.__mock.ttList; window.__mock.ttList = async (a) => { const r = await L(a); r.tiles = r.tiles.map(t => t.vid === '333' ? { ...t, cover: '' } : t); return r; }; });
+      await syncNow(page);
+      ok(await db(page, () => state.db.posts['tt:333'] && !state.db.posts['tt:333'].thumb), 'eerst zonder thumb');
+      await page.evaluate(() => {
+        window.__mock.ttList = async () => ({ tiles: [S.tt('222'), S.tt('333'), S.tt('111')], complete: true });
+        window.__calls = [];
+      });
+      await syncNow(page);
+      ok(await db(page, () => !!state.db.posts['tt:333'].thumb), 'thumb aangevuld');
+      const known = await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known);
+      ok(!known.includes('333'), 'zonder thumb niet als bekend meegegeven');
+    });
+    await test('stoppen na 1 TikTok-thumbnail: gecommit, volgende sync gaat verder', async () => {
+      const { page, commits } = await boot(browser, base);
+      await page.evaluate(() => { let n = 0; window.__mock.bytes = async ({ url }) => { if (/tiktokcdn/.test(url) && ++n === 1) sync.stop = true; return {}; }; });
+      await syncNow(page);
+      const first = await db(page, () => Object.values(state.db.posts).filter(p => p.src === 'tt' && p.thumb).length);
+      ok(first >= 1 && first < 3, 'na stop: ' + first);
+      ok(commits.some(p => p.startsWith('thumbs/')), 'gecommit');
+      ok(await db(page, () => !state.db.ttSyncedAt), 'niet als klaar gemarkeerd');
+      await page.evaluate(() => { window.__mock.bytes = async () => ({}); });
+      await syncNow(page);
+      eq(await db(page, () => Object.values(state.db.posts).filter(p => p.src === 'tt' && p.thumb).length), 3);
+    });
+    await test('wall: TikTok mét thumb = echte thumbnail, zonder thumb = kaart', async () => {
+      const { page, errors } = await boot(browser, base);
+      await page.evaluate(() => { const L = window.__mock.ttList; window.__mock.ttList = async (a) => { const r = await L(a); r.tiles = r.tiles.map(t => t.vid === '333' ? { ...t, cover: '' } : t); return r; }; });
+      await syncNow(page);
+      await page.evaluate(() => { setView('all'); });
+      const tiles = await page.evaluate(() => {
+        const out = {};
+        for (const t of document.querySelectorAll('#wall .tile')) {
+          const p = state.list[+t.dataset.i]; const c = t.querySelector('.crop');
+          out[p.code] = { thumb: c.classList.contains('thumb'), card: c.classList.contains('ttcard'), img: !!c.querySelector('img') };
+        }
+        return out;
+      });
+      eq(tiles['tt:222'], { thumb: true, card: false, img: true });
+      eq(tiles['tt:333'], { thumb: false, card: true, img: false });
+      eq(errors, []);
+    });
+    await test('mobiele buurpost (ghost): TikTok mét thumb zonder kaart en afspeelteken', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      const g = await page.evaluate(() => { ghostFill(state.db.posts['tt:222']); return document.querySelector('#sGhost').innerHTML; });
+      ok(!/ttcard|tt-play/.test(g), g);
+    });
+    await test('collectiecontrole: TikTok-afwijking als "TikTok meldt", link naar TikTok; TikTok-sync in status', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => {
+        window.__mock.ttCollections = async () => ({ profile: 'https://www.tiktok.com/@me', collections: [
+          { id: '71', name: 'Food', count: 2, url: 'https://www.tiktok.com/@me/collection/Food-71' },
+          { id: '72', name: 'Home', count: 3, url: 'https://www.tiktok.com/@me/collection/Home-72' } ] });
+      });
+      await syncNow(page);
+      await page.evaluate(() => { state.db.posts['tt:999'] = { ...state.db.posts['tt:111'], code: 'tt:999', vid: '999', url: 'https://www.tiktok.com/@acc111/video/999', collections: ['Home'] }; });
+      await syncNow(page);
+      await page.evaluate(() => { openSettings(); updateSyncUi(); });
+      const html = await page.evaluate(() => document.querySelector('#cStatus').innerHTML);
+      ok(/<b>Home<\/b>: TikTok meldt 3, inspo heeft 2\./.test(html), html);
+      ok(/https:\/\/www\.tiktok\.com\/@acc111\/video\/999/.test(html) || /tiktok\.com\/@[^"]*\/video\/999/.test(html), 'link naar TikTok: ' + html);
+      ok(!/instagram\.com\/p\/tt/.test(html), 'geen Instagram-link voor TikTok');
+      ok(/Instagram en TikTok/.test(html), 'kop noemt beide bronnen');
+      ok(/Laatste TikTok-sync/.test(await page.evaluate(() => document.querySelector('#xStatus').textContent)), 'xStatus');
+    });
+    await test('oude extensie (1.2.0): geen TikTok-aanroepen, geen fout', async () => {
+      const { page } = await boot(browser, base, { version: '1.2.0' });
+      const r = await syncNow(page);
+      eq(r.err, '');
+      eq(await db(page, () => window.__calls.filter(c => /^tt/.test(c[0])).length), 0);
+    });
+  } finally { await browser.close(); srv.close(); }
+}
