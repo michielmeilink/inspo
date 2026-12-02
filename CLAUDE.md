@@ -84,14 +84,17 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
     - Covers laden lazy (een `data:`-gif tot de tegel in beeld is) en de lijst is oneindig scrollen. Beide werken alleen in een **zichtbaar** tabblad. Daarom opent de extensie een eigen klein, niet-gefocust venster (`ttTab`), scrolt per 0,8 schermhoogte en sluit het venster met `ttClose`.
   - **Extensie-commando's**:
     - `ttCollections` → `{profile, collections}`;
-    - `ttList({url, known, max})` → `{tiles, complete}`. Favorieten = `profile + '?tab=favorites'`. Incrementeel stopt hij na 12 bekende op rij;
+    - `ttList({url, known, max})` → `{tiles, complete, reason}`. Favorieten = `profile + '?tab=favorites'`. `reason` is `end` (4 rondes onderaan zonder nieuwe tegels), `known` (12 bekende op rij), `max` of `cap` (vangnet na 2000 rondes). Er is géén lage vaste grens: 120 rondes was te weinig voor 686 favorieten (eindreview, 2 dec 2026);
     - `ttClose`;
     - `bytes` accepteert ook `tiktokcdn(-eu|-us).com`.
+    - Sluit Michiel het venster tijdens de sync, dan geeft de extensie foutcode `closed` en opent hij níét stilletjes een nieuw venster (`ttClosed`, gereset door `ttCollections` en `ttClose`).
   - **Dashboard** (`syncTikTok`, blok "TikTok-sync" in `app.js`): draait in `runSync` na Instagram, alleen bij extensie ≥ 1.3.0 (`ttSupported`).
     - Volgorde: eerst de favorieten, dan de collecties, gegroepeerd op naam. Er bestaan twee echte collecties "Colombia"; hun aantallen worden opgeteld.
     - Een collectie wordt overgeslagen als het lokale aantal tt-posts gelijk is aan wat TikTok meldt en alle posts een thumbnail hebben.
     - Thumbnails: `thumbName('tt:'+vid)`, met dezelfde batches van 40 als Instagram.
-    - `db.ttSyncedAt` is los van `syncedAt`. "alles opnieuw synchroniseren" wist ze allebei.
+    - `db.ttSyncedAt` is los van `syncedAt`. "alles opnieuw synchroniseren" wist ze allebei. `runSync` legt `ttIncremental` aan het begin vast, omdat een flush via `mergeInto` `ttSyncedAt` anders terugzet.
+    - `ttSyncedAt` wordt alleen gezet als de favorieten tot het einde of tot de bekende posts zijn gelezen. Anders volgt de fout "favorieten niet helemaal gelezen" en loopt de volgende sync alles door.
+    - `p.ttSeen` = gezien op TikTok. Mist een post met `ttSeen` een thumbnail, dan lopen de favorieten helemaal door (zonder `known`). Export-posts die geen favoriet meer zijn, krijgen geen `ttSeen` en veroorzaken dus geen eindeloze volledige runs.
     - Een TikTok-fout (bijv. `login`) wordt `sync.lastError = 'tiktok: …'`; het Instagram-werk blijft bewaard.
   - **Collecties samengevoegd** (besluit van Michiel): een TikTok- en een Instagram-collectie met dezelfde naam zijn één inspo-collectie.
     - Les: de vroege stop van Instagram (`have()`) telt daarom alleen `!p.src`. Anders telt "Food" de TikToks mee en stopt de Instagram-walk te vroeg.

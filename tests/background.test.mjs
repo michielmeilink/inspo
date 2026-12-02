@@ -135,6 +135,26 @@ export async function run() {
       const r = await h.ttList({ url: 'https://www.tiktok.com/@me/collection/Leeg-123' , wait: 1500 });
       eq(r.tiles.length, 0); eq(r.complete, true);
     });
+    await test('ttList: lange lijst (300) wordt helemaal doorlopen, reden "end"', async () => {
+      const { h } = await fresh({ favs: 300 });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' });
+      eq(r.tiles.length, 300);
+      eq([r.complete, r.reason], [true, 'end']);
+    });
+    await test('ttList: reden "known" bij incrementeel stoppen', async () => {
+      const { h } = await fresh({ favs: 60 });
+      const known = Array.from({ length: 60 }, (_, i) => String(7700000000000000000n + BigInt(i)));
+      eq((await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites', known })).reason, 'known');
+    });
+    await test('venster tijdens de sync gesloten: foutcode closed, geen nieuw venster', async () => {
+      const { h, calls } = await fresh({ favs: 40 });
+      await h.ttCollections({}).catch(() => {});
+      calls.removed = 1;   // gebruiker sluit het venster
+      let code = null;
+      try { await h.ttList({ url: 'https://www.tiktok.com/@me/collection/X-1' }); } catch (e) { code = e.code; }
+      eq(code, 'closed');
+      eq(calls.windows, 1, 'geen tweede venster');
+    });
     await test('ttClose: sluit het TikTok-venster', async () => {
       const { h, calls } = await fresh({});
       await h.ttCollections({}).catch(() => {});

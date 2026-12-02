@@ -138,7 +138,7 @@ function mergeInto(out, remote) {
     const lp = out.posts[code];
     if (!lp) { out.posts[code] = rp; continue; }
     for (const c of rp.collections || []) if (!lp.collections.includes(c)) lp.collections.push(c);
-    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url']) if (!lp[k] && rp[k]) lp[k] = rp[k];
+    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
       lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.editedAt = rp.editedAt;
@@ -669,6 +669,7 @@ async function runSync() {
   const db = state.db;
   if (!db.syncStartedAt) db.syncStartedAt = Date.now();
   const incremental = !!db.syncedAt;
+  const ttIncremental = !!db.ttSyncedAt;   // nu vastleggen: een flush kan ttSyncedAt via mergeInto terugzetten
   const start = Date.now();
   let order = 0, added = 0, made = 0, failedInRow = 0, batch = [];
   let check = null, ttNote = '';
@@ -799,7 +800,7 @@ async function runSync() {
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
     if (!sync.stop && ttSupported()) {
       try {
-        const r = await syncTikTok({ makeThumb, check, incremental: !!db.ttSyncedAt });
+        const r = await syncTikTok({ makeThumb, check, incremental: ttIncremental });
         added += r.added;
       } catch (e) {
         sync.lastError = 'tiktok: ' + e.message;
@@ -1900,16 +1901,20 @@ async function syncTikTok({ makeThumb, check, incremental }) {
       if (!p.owner && t.owner) p.owner = t.owner;
       if (!p.caption && t.caption) p.caption = t.caption;
     }
+    p.ttSeen = 1;   // gezien op TikTok (export-posts die geen favoriet meer zijn, krijgen dit niet)
     if (collection && !p.collections.includes(collection)) p.collections.push(collection);
     if (!p.thumb && !p.hidden && t.cover) { await makeThumb(p, t.cover); await pause(60); }
     if (++done % 10 === 0) progress(-1, `tiktok, ${done} posts`);
   };
   const ttPosts = () => Object.values(db.posts).filter(p => p.src === 'tt');
 
-  // Favorieten: incrementeel stopt de extensie na 12 bekende op rij. Posts zonder thumbnail tellen niet als bekend.
+  // Favorieten: incrementeel stopt de extensie na 12 bekende op rij. Mist er nog een thumbnail bij een post die
+  // we op TikTok zagen, dan lopen we de favorieten helemaal door, want die post kan diep in de lijst staan.
   progress(-1, 'tiktok-favorieten');
-  const known = incremental ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
+  const missing = ttPosts().some(p => p.ttSeen && !p.thumb && !p.hidden && !p.gone);
+  const known = incremental && !missing ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
   const fav = await extCall('ttList', { url: profile + '?tab=favorites', known }, TT_LONG);
+  const favOk = fav.complete || fav.reason === 'known';
   for (const t of fav.tiles) { if (sync.stop) return { added }; await take(t, null); }
 
   // Collecties, gegroepeerd op naam.
@@ -1943,7 +1948,10 @@ async function syncTikTok({ makeThumb, check, incremental }) {
     rows.push(row);
   }
   if (check) check.colls.push(...rows);
-  if (!sync.stop) db.ttSyncedAt = Date.now();
+  if (sync.stop) return { added };
+  // Niet tot het einde van de favorieten gekomen: niet als klaar markeren, dan loopt de volgende sync alles door.
+  if (!favOk) throw new Error(`favorieten niet helemaal gelezen (${fav.tiles.length} gezien); de volgende sync probeert het opnieuw.`);
+  db.ttSyncedAt = Date.now();
   return { added };
 }
 

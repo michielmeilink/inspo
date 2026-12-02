@@ -122,12 +122,14 @@ const feedItems = (j) => (j.items || []).map((x) => x.media || x).filter((m) => 
  * scrollen rustig per schermhoogte en lezen de tegels met de functies uit tiktok.js, in de geïsoleerde
  * wereld van de extensie. Het dashboard sluit het venster na de sync met ttClose. */
 const TT = 'https://www.tiktok.com';
-let ttWin = null;   // { windowId, tabId }
+let ttWin = null;      // { windowId, tabId }
+let ttClosed = false;  // venster door de gebruiker gesloten tijdens deze sync: niet stilletjes een nieuw openen
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function ttPause() { return sleep(1200 + Math.random() * 1300); }
 
-async function ttTab() {
-  if (ttWin) { try { await chrome.tabs.get(ttWin.tabId); return ttWin.tabId; } catch { ttWin = null; } }
+async function ttTab(create = false) {
+  if (ttWin) { try { await chrome.tabs.get(ttWin.tabId); return ttWin.tabId; } catch { ttWin = null; ttClosed = true; } }
+  if (ttClosed || !create) throw fail('Het TikTok-venster is gesloten. De TikTok-sync is gestopt.', 'closed');
   const w = await chrome.windows.create({ url: TT + '/', focused: false, type: 'normal', width: 760, height: 900 });
   ttWin = { windowId: w.id, tabId: w.tabs[0].id };
   await waitLoaded(ttWin.tabId);
@@ -139,7 +141,7 @@ async function ttRun(func, ...args) {
   return result;
 }
 async function ttGo(url) {
-  const tabId = await ttTab();
+  const tabId = await ttTab(true);
   await chrome.tabs.update(tabId, { url });
   await waitLoaded(tabId);
 }
@@ -174,9 +176,12 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
   const first = await ttWait(async () => { const r = await ttRun(ttReadTiles); return r.tiles.length ? r : null; }, wait);
   if (!first && await ttRun(ttLoggedOut)) throw ttLoginError();
   const knownSet = new Set(known), map = new Map();
+  // reason: 'end' (onderkant bereikt), 'known' (12 bekende op rij), 'max', of 'cap' (vangnet, ~1 uur scrollen).
+  // Einde = 4 rondes op rij onderaan, zonder nieuwe tegels en zonder groei; zo krijgt een trage volgende pagina tijd.
   let run = 0, still = 0, lastH = -1;
-  for (let round = 0; round < 120; round++) {
+  for (let round = 0; round < 2000; round++) {
     const r = round === 0 && first ? first : await ttRun(ttReadTiles);
+    const before = map.size;
     for (const t of r.tiles) {
       const old = map.get(t.vid);
       if (old) { if (!old.cover && t.cover) old.cover = t.cover; continue; }
@@ -184,15 +189,16 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
       run = knownSet.has(t.vid) ? run + 1 : 0;
     }
     const tiles = [...map.values()];
-    if (still >= 3) return { tiles, complete: true };
-    if (max && tiles.length >= max) return { tiles, complete: false };
-    if (knownSet.size && run >= 12) return { tiles, complete: false };
+    if (map.size > before) still = 0;
+    if (still >= 4) return { tiles, complete: true, reason: 'end' };
+    if (max && tiles.length >= max) return { tiles, complete: false, reason: 'max' };
+    if (knownSet.size && run >= 12) return { tiles, complete: false, reason: 'known' };
     const s = await ttRun(ttScrollStep);
     still = s.atEnd && s.height === lastH ? still + 1 : 0;
     lastH = s.height;
     await ttPause();
   }
-  return { tiles: [...map.values()], complete: false };
+  return { tiles: [...map.values()], complete: false, reason: 'cap' };
 }
 
 /* ---------- Commando's ---------- */
@@ -234,7 +240,8 @@ const handlers = {
   },
 
   async ttCollections() {
-    await ttTab();
+    ttClosed = false;   // begin van een nieuwe sync
+    await ttTab(true);
     const profile = await ttWait(() => ttRun(ttProfile), 15000);
     if (!profile) throw ttLoginError();
     await ttOpenFavorites(profile);
@@ -259,6 +266,7 @@ const handlers = {
   async ttList(args) { return ttCollect(args || {}); },
 
   async ttClose() {
+    ttClosed = false;
     if (ttWin) { const w = ttWin; ttWin = null; try { await chrome.windows.remove(w.windowId); } catch {} }
     return {};
   },
@@ -275,7 +283,8 @@ const handlers = {
       if (r.ok) res = { buf: new Uint8Array(await r.arrayBuffer()), mime: r.headers.get('content-type') || 'image/jpeg' };
     } catch (e) { status = e.message; }
     if (!res) {
-      const tabId = isTt ? await ttTab() : await igTabId();
+      const tabId = isTt ? await ttTab().catch(() => null) : await igTabId();
+      if (!tabId) throw fail(`Download mislukt (${status})`, 'http');
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId }, world: isTt ? 'ISOLATED' : 'MAIN', args: [url],
         func: async (u) => {

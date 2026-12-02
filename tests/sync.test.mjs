@@ -63,7 +63,7 @@ const SCENARIO = `
       { id: '72', name: 'Home', count: 1, url: 'https://www.tiktok.com/@me/collection/Home-72' } ] }),
     ttList: async ({ url }) => /Food-71/.test(url) ? { tiles: [tt('222'), tt('333')], complete: true }
       : /Home-72/.test(url) ? { tiles: [tt('111')], complete: true }
-      : { tiles: [tt('222'), tt('333'), tt('111')], complete: true },
+      : { tiles: [tt('222'), tt('333'), tt('111')], complete: true, reason: 'end' },
     ttClose: async () => ({}),
   };
 `;
@@ -182,7 +182,7 @@ export async function run() {
       await syncNow(page);
       ok(await db(page, () => !!state.db.posts['tt:333'].thumb), 'thumb aangevuld');
       const known = await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known);
-      ok(!known.includes('333'), 'zonder thumb niet als bekend meegegeven');
+      eq(known, [], 'favoriet zonder thumb → favorieten helemaal doorlopen');
     });
     await test('stoppen na 1 TikTok-thumbnail: gecommit, volgende sync gaat verder', async () => {
       const { page, commits } = await boot(browser, base);
@@ -236,6 +236,34 @@ export async function run() {
       ok(!/instagram\.com\/p\/tt/.test(html), 'geen Instagram-link voor TikTok');
       ok(/Instagram en TikTok/.test(html), 'kop noemt beide bronnen');
       ok(/Laatste TikTok-sync/.test(await page.evaluate(() => document.querySelector('#xStatus').textContent)), 'xStatus');
+    });
+    await test('export-post die geen favoriet meer is en geen thumb heeft: geen eindeloze volledige runs', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => addTikToks(state.db, [{ vid: '900', url: 'https://www.tiktok.com/@x/video/900', savedAt: 1 }]));
+      await syncNow(page);
+      await page.evaluate(() => { window.__calls = []; });
+      await syncNow(page);
+      const known = await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known);
+      ok(known.length >= 3, 'incrementeel: ' + JSON.stringify(known));
+    });
+    await test('favorieten niet tot het einde gelezen: TikTok niet als klaar gemarkeerd, melding', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { const L = window.__mock.ttList; window.__mock.ttList = async (a) => /tab=favorites/.test(a.url) ? { ...(await L(a)), complete: false, reason: 'cap' } : L(a); });
+      const r = await syncNow(page);
+      ok(/^tiktok: .*favorieten/.test(r.err), 'fout: ' + r.err);
+      ok(await db(page, () => !state.db.ttSyncedAt), 'ttSyncedAt niet gezet');
+    });
+    await test('"alles opnieuw": TikTok volledig, ook als een flush ttSyncedAt terugzet', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        delete state.db.syncedAt; delete state.db.ttSyncedAt;   // zoals #xFull
+        const S0 = window.__mock.savedPage;
+        window.__mock.savedPage = async (a) => { state.db.ttSyncedAt = 1; return S0(a); };   // zoals mergeInto met remote
+        window.__calls = [];
+      });
+      await syncNow(page);
+      eq(await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known), [], 'volledig');
     });
     await test('oude extensie (1.2.0): geen TikTok-aanroepen, geen fout', async () => {
       const { page } = await boot(browser, base, { version: '1.2.0' });
