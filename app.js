@@ -753,12 +753,18 @@ async function runSync() {
       const { collections } = await extCall('collections');
       // Controle per collectie: wat Instagram meldt, wat het teruggeeft en wat inspo heeft. Zie collCheckText.
       check = db.collCheck = { at: Date.now(), colls: [], complete: false };
+      // Per naam: Instagram kan twee collecties met dezelfde naam hebben (bijv. twee keer "Food"); in inspo is dat één.
+      // count is 0 als de extensie de lijst van je "Opgeslagen"-pagina las (het oude lijst-adres gaf 404 op 2 dec 2026);
+      // dan loopt de collectie altijd helemaal door en telt wat Instagram teruggaf als referentie.
+      const byName = new Map();
       for (const c of collections) {
         if (sync.stop) break;
         if (!db.collections.includes(c.name)) db.collections.push(c.name);
         await politePause();
         // Alleen Instagram-posts tellen: een gelijknamige TikTok-collectie zit in dezelfde inspo-collectie.
         const have = () => Object.values(db.posts).filter(p => !p.src && p.collections.includes(c.name)).length;
+        const g = byName.get(c.name) || { name: c.name, ig: 0, seen: new Set(), full: true, skipped: false };
+        byName.set(c.name, g);
         const seen = new Set();
         let full = false;
         try {
@@ -767,19 +773,24 @@ async function runSync() {
             for (const m of r.items || []) seen.add(m.code);
             if (!r.next) full = true;
             return r;
-          }, c.name, `collectie ${c.name}`, () => c.count > 0 && have() >= c.count);
-          const row = { name: c.name, ig: c.count || 0, local: have() };
-          if (full) {
-            row.seen = seen.size;
-            row.extra = Object.values(db.posts).filter(p => p.collections.includes(c.name) && !p.src && !seen.has(p.code)).map(p => p.code);
-          }
-          check.colls.push(row);
+          }, c.name, `collectie ${c.name}`, () => c.count > 0 && have() >= g.ig + c.count);
         } catch (e) {
           // Een collectie die Instagram niet (meer) teruggeeft, slaan we over; de rest gaat door.
           if (e.code !== 'gone' && e.code !== 'http') throw e;
           skipped.push(c.name);
-          check.colls.push({ name: c.name, skipped: true });
+          g.skipped = true;
+          continue;
         }
+        g.ig += c.count || (full ? seen.size : 0);
+        g.full = g.full && full;
+        seen.forEach(x => g.seen.add(x));
+      }
+      for (const g of byName.values()) {
+        if (g.skipped) { check.colls.push({ name: g.name, skipped: true }); continue; }
+        const local = Object.values(db.posts).filter(p => !p.src && p.collections.includes(g.name));
+        const row = { name: g.name, ig: g.ig, local: local.length };
+        if (g.full) { row.seen = g.seen.size; row.extra = local.filter(p => !g.seen.has(p.code)).map(p => p.code); }
+        check.colls.push(row);
       }
       check.complete = !sync.stop;
     }
@@ -804,7 +815,7 @@ async function runSync() {
     // 'gone' hoort bij één losse post (die vangen de collecties en de losse posts zelf af). Komt hij hier, dan gaf
     // Instagram de saved-feed of de collectielijst niet terug: in de praktijk niet (goed) ingelogd in deze browser.
     igError = e.code === 'gone'
-      ? Object.assign(new Error('Instagram gaf je opgeslagen posts niet terug. Log in op instagram.com in deze browser en probeer het opnieuw.'), { code: 'login' })
+      ? Object.assign(new Error('Instagram gaf je opgeslagen posts of collecties niet terug. Herlaad de inspo-extensie (versie 1.3.2) en controleer of je in deze browser bent ingelogd op instagram.com.'), { code: 'login' })
       : e;
    }
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.

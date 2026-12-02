@@ -1,6 +1,7 @@
 // inspo sync — praat met instagram.com in jouw eigen, ingelogde browsersessie.
 'use strict';
 importScripts('tiktok.js');   // ttReadTiles, ttReadCollections, ttScrollStep, ttClick, ttProfile, ttLoggedOut
+importScripts('igpage.js');   // igUsername, igReadCollections, igLoggedOut
 
 const APP_ID = '936619743392459';   // het app-id dat instagram.com zelf gebruikt voor zijn web-API
 const IG = 'https://www.instagram.com';
@@ -202,6 +203,38 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
   return { tiles: [...map.values()], complete: false, reason: 'cap' };
 }
 
+// Je collecties van je eigen "Opgeslagen"-pagina, in een eigen klein, niet-gefocust venster: de lijst is
+// gevirtualiseerd en rendert alleen in een zichtbaar tabblad (net als bij TikTok). Het venster gaat daarna weer dicht.
+async function igCollectionsFromPage() {
+  const w = await chrome.windows.create({ url: IG + '/', focused: false, type: 'normal', width: 760, height: 900 });
+  const tabId = w.tabs[0].id;
+  const run = async (func, ...args) => (await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args }))[0].result;
+  try {
+    await waitLoaded(tabId);
+    const user = await ttWait(() => run(igUsername), 15000);
+    if (!user) {
+      if (await run(igLoggedOut)) throw fail('Log in op instagram.com in deze browser en probeer het opnieuw.', 'login');
+      throw fail('Je Instagram-profiel is niet te vinden op instagram.com.', 'http');
+    }
+    await chrome.tabs.update(tabId, { url: `${IG}/${user}/saved/` });
+    await waitLoaded(tabId);
+    await ttWait(async () => (await run(igReadCollections, user)).length > 0, 15000);
+    const map = new Map();
+    let still = 0;
+    for (let round = 0; round < 300 && still < 4; round++) {
+      const before = map.size;
+      for (const c of await run(igReadCollections, user)) if (!map.has(c.id)) map.set(c.id, c);
+      const s = await run(ttScrollStep);
+      still = s.atEnd && map.size === before ? still + 1 : 0;
+      await sleep(900);
+    }
+    return [...map.values()];
+  } finally {
+    chrome.windows.remove(w.id).catch(() => {});
+  }
+}
+const collectionsApi = () => handlers.collectionsApiOnly();
+
 /* ---------- Commando's ---------- */
 const handlers = {
   async ping() { return { version: VERSION }; },
@@ -219,6 +252,13 @@ const handlers = {
   },
 
   async collections() {
+    // Het oude lijst-adres gaf op 2 dec 2026 een 404, ook ingelogd. Dan lezen we je "Opgeslagen"-pagina.
+    try { return await collectionsApi(); }
+    catch (e) { if (e.code !== 'gone' && e.code !== 'http') throw e; }
+    return { collections: await igCollectionsFromPage(), fromPage: true };
+  },
+
+  async collectionsApiOnly() {
     const out = [];
     let maxId = '';
     for (let guard = 0; guard < 20; guard++) {

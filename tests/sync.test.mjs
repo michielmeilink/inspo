@@ -137,6 +137,25 @@ export async function run() {
       eq(d.pages, [null, 'p2'], 'IG-pagina\'s');
       ok(d.ig2 && d.ig2.collections.includes('Food'), 'IG2 in Food');
     });
+    await test('collecties zonder aantal (van de "Opgeslagen"-pagina): nieuwe post gekoppeld, dubbele naam samen, controle klopt', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        // Nieuwe post IG3 staat bovenaan de saved-feed (al bekend na pagina 1) én in de tweede "Food" en in "Video".
+        window.__mock.savedPage = async () => ({ items: [S.ig('IG3'), S.ig('IG1')], next: null });
+        window.__mock.collections = async () => ({ collections: [{ id: 'c1', name: 'Food', count: 0 }, { id: 'c2', name: 'Video', count: 0 }, { id: 'c3', name: 'Food', count: 0 }] });
+        window.__mock.collectionPage = async ({ id, maxId }) => id === 'c1' ? { items: [S.ig('IG1')], next: null }
+          : id === 'c2' ? (maxId ? { items: [S.ig('IG3')], next: null } : { items: [S.ig('IG1')], next: 'p2' })
+          : { items: [S.ig('IG3')], next: null };
+      });
+      const r = await syncNow(page);
+      ok(!r.err || !/instagram/.test(r.err), 'geen Instagram-fout: ' + r.err);
+      const d = await db(page, () => ({ ig3: state.db.posts.IG3.collections, rows: state.db.collCheck.colls.filter(x => !x.src) }));
+      ok(d.ig3.includes('Food') && d.ig3.includes('Video'), 'IG3 gekoppeld: ' + d.ig3);
+      eq(d.rows.map(x => [x.name, x.ig, x.local, x.seen, x.extra.length]), [['Food', 2, 2, 2, 0], ['Video', 2, 2, 2, 0]]);
+      const html = await page.evaluate(() => collCheckHtml(state.db.collCheck));
+      ok(!/Instagram meldt/.test(html), 'geen afwijking voor Instagram: ' + html);
+    });
     await test('incrementeel: TikTok-collectie met juist aantal wordt niet opnieuw doorlopen; favorieten krijgen known', async () => {
       const { page } = await boot(browser, base);
       await syncNow(page);
@@ -280,7 +299,7 @@ export async function run() {
       const { page } = await boot(browser, base);
       await page.evaluate(() => { window.__mock.savedPage = async () => { throw Object.assign(new Error('Post niet gevonden'), { code: 'gone' }); }; });
       const r = await syncNow(page);
-      ok(/^instagram: .*Log in op instagram\.com/.test(r.err), 'fout: ' + r.err);
+      ok(/^instagram: .*ingelogd op instagram\.com/.test(r.err), 'fout: ' + r.err);
       ok(!/Post niet gevonden/.test(r.err), 'geen misleidende melding: ' + r.err);
     });
     await test('Instagram én TikTok mislukken: beide fouten in de melding', async () => {

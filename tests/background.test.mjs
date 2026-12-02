@@ -29,6 +29,23 @@ addEventListener('scroll',()=>{if(innerHeight+scrollY>=document.documentElement.
 </script>`;
 }
 
+// Nagebootste Instagram: home met profiellink, "Opgeslagen" met een gevirtualiseerde lijst collecties
+// (alleen de kaarten rond het scherm staan in de DOM, zoals op de echte pagina).
+function fakeInstagram({ url, igColls = [], igLoggedIn = true }) {
+  const u = new URL(url);
+  if (!igLoggedIn) return '<!doctype html><body><form id="loginForm"><input name="username"></form></body>';
+  const nav = '<a href="/testuser/"><img alt="Profielfoto van testuser"></a><a href="/someone/"><img alt="story"></a>';
+  if (!/\/saved\/$/.test(u.pathname)) return `<!doctype html><body>${nav}</body>`;
+  return `<!doctype html><meta charset="utf-8"><body style="margin:0">${nav}<a href="/testuser/saved/all-posts/">Alle berichten</a><a href="/testuser/saved/audio/">Audio</a><div id="list"></div>
+<script>
+const C=${JSON.stringify(igColls)}, H=300;
+const list=document.getElementById('list'); list.style.height=(C.length*H)+'px'; list.style.position='relative';
+function draw(){const a=Math.max(0,Math.floor(scrollY/H)-2), b=Math.min(C.length,Math.ceil((scrollY+innerHeight)/H)+2);
+  list.innerHTML=C.slice(a,b).map((c,i)=>'<a style="position:absolute;top:'+((a+i)*H)+'px;height:'+H+'px" href="/testuser/saved/'+c.slug+'/'+c.id+'/"><div>'+c.name+'</div></a>').join('');}
+draw(); addEventListener('scroll',draw);
+</script>`;
+}
+
 // Nagebootste chrome-API rond één Playwright-pagina.
 function fakeChrome(page, site) {
   const listeners = new Set();
@@ -37,7 +54,7 @@ function fakeChrome(page, site) {
   const load = async (url) => {
     tab.url = url;
     await page.goto('about:blank');   // verse document-context, zoals een echte navigatie
-    await page.setContent(fakeTikTok({ url, ...site }));
+    await page.setContent(/instagram\.com/.test(url) ? fakeInstagram({ url, ...site }) : fakeTikTok({ url, ...site }));
     setTimeout(() => listeners.forEach(l => l(tab.id, { status: 'complete' })), 10);
   };
   const chrome = {
@@ -86,9 +103,9 @@ export async function run() {
   };
   try {
     console.log('background.js — TikTok-commando\'s');
-    await test('manifest: versie 1.3.1, TikTok-hosts, tiktok.js aanwezig', async () => {
+    await test('manifest: versie 1.3.2, TikTok-hosts, tiktok.js aanwezig', async () => {
       const m = JSON.parse(read('manifest.json'));
-      eq(m.version, '1.3.1');
+      eq(m.version, '1.3.2');
       for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
         ok(m.host_permissions.includes(h), 'mist ' + h);
       ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));
@@ -171,6 +188,22 @@ export async function run() {
       try { await h.savedPage({}); } catch (e) { err = e; }
       eq(err && err.code, 'login');
       ok(/Log in op instagram\.com/.test(err.message), err.message);
+    });
+    await test('collections: oude lijst geeft 404 → "Opgeslagen"-pagina lezen, alle 30 ondanks virtualisatie, venster dicht', async () => {
+      const igColls = Array.from({ length: 30 }, (_, i) => ({ id: '178000000000000' + String(i).padStart(2, '0'), slug: 'c-' + i, name: i === 3 ? 'Video inspiratie' : 'C ' + i }));
+      const { h, calls } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igColls });
+      const r = await h.collections({});
+      eq(r.collections.length, 30);
+      eq(r.collections[3], { id: '17800000000000003', name: 'Video inspiratie', count: 0 });
+      ok(!r.collections.some(c => /audio|alle/i.test(c.name)), 'geen Audio of Alle berichten');
+      eq(calls.windows, 1, 'eigen venster');
+      eq(calls.removed, 1, 'venster weer dicht');
+    });
+    await test('collections: "Opgeslagen"-pagina uitgelogd → foutcode login', async () => {
+      const { h } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igLoggedIn: false });
+      let code = null;
+      try { await h.collections({}); } catch (e) { code = e.code; }
+      eq(code, 'login');
     });
     await test('bytes: TikTok-CDN toegestaan, andere host geweigerd', async () => {
       const { h, calls } = await fresh({});
