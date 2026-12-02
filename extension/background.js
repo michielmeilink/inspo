@@ -1,5 +1,6 @@
 // inspo sync — praat met instagram.com in jouw eigen, ingelogde browsersessie.
 'use strict';
+importScripts('tiktok.js');   // ttReadTiles, ttReadCollections, ttScrollStep, ttClick, ttProfile, ttLoggedOut
 
 const APP_ID = '936619743392459';   // het app-id dat instagram.com zelf gebruikt voor zijn web-API
 const IG = 'https://www.instagram.com';
@@ -115,6 +116,85 @@ function media(m) {
 }
 const feedItems = (j) => (j.items || []).map((x) => x.media || x).filter((m) => m && m.code).map(media);
 
+/* ---------- TikTok: je eigen pagina's lezen ----------
+ * Geen API en geen handtekeningen: we openen je favorieten en collecties in een eigen klein venster
+ * (niet gefocust, wel zichtbaar: lazy load en oneindig scrollen werken alleen in een zichtbaar tabblad),
+ * scrollen rustig per schermhoogte en lezen de tegels met de functies uit tiktok.js, in de geïsoleerde
+ * wereld van de extensie. Het dashboard sluit het venster na de sync met ttClose. */
+const TT = 'https://www.tiktok.com';
+let ttWin = null;   // { windowId, tabId }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function ttPause() { return sleep(1200 + Math.random() * 1300); }
+
+async function ttTab() {
+  if (ttWin) { try { await chrome.tabs.get(ttWin.tabId); return ttWin.tabId; } catch { ttWin = null; } }
+  const w = await chrome.windows.create({ url: TT + '/', focused: false, type: 'normal', width: 760, height: 900 });
+  ttWin = { windowId: w.id, tabId: w.tabs[0].id };
+  await waitLoaded(ttWin.tabId);
+  return ttWin.tabId;
+}
+async function ttRun(func, ...args) {
+  const tabId = await ttTab();
+  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args });
+  return result;
+}
+async function ttGo(url) {
+  const tabId = await ttTab();
+  await chrome.tabs.update(tabId, { url });
+  await waitLoaded(tabId);
+}
+// Wacht tot test() iets oplevert, hooguit ms milliseconden.
+async function ttWait(test, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await test();
+    if (v || Date.now() > end) return v;
+    await sleep(500);
+  }
+}
+const ttLoginError = () => fail('Log in op tiktok.com in deze browser en probeer het opnieuw.', 'login');
+
+// Favorieten openen op je profiel: eerst de tab Favorieten, dan wachten tot er tegels staan.
+async function ttOpenFavorites(profile) {
+  await ttGo(profile);
+  const clicked = await ttWait(() => ttRun(ttClick, '[data-e2e="favorites-tab"]'), 15000);
+  if (!clicked) {
+    if (await ttRun(ttLoggedOut)) throw ttLoginError();
+    throw fail('TikTok toont de tab Favorieten niet.', 'http');
+  }
+  await ttWait(async () => (await ttRun(ttReadTiles)).tiles.length > 0, 15000);
+}
+
+// Lees een lijst (favorieten: url eindigt op ?tab=favorites; anders een collectiepagina).
+// known: video-id's die we al hebben; 12 bekende op rij = de rest is ook bekend (incrementeel).
+async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
+  const fav = /[?&]tab=favorites$/.test(url);
+  if (fav) await ttOpenFavorites(url.replace(/[?&]tab=favorites$/, ''));
+  else await ttGo(url);
+  const first = await ttWait(async () => { const r = await ttRun(ttReadTiles); return r.tiles.length ? r : null; }, wait);
+  if (!first && await ttRun(ttLoggedOut)) throw ttLoginError();
+  const knownSet = new Set(known), map = new Map();
+  let run = 0, still = 0, lastH = -1;
+  for (let round = 0; round < 120; round++) {
+    const r = round === 0 && first ? first : await ttRun(ttReadTiles);
+    for (const t of r.tiles) {
+      const old = map.get(t.vid);
+      if (old) { if (!old.cover && t.cover) old.cover = t.cover; continue; }
+      map.set(t.vid, t);
+      run = knownSet.has(t.vid) ? run + 1 : 0;
+    }
+    const tiles = [...map.values()];
+    if (still >= 3) return { tiles, complete: true };
+    if (max && tiles.length >= max) return { tiles, complete: false };
+    if (knownSet.size && run >= 12) return { tiles, complete: false };
+    const s = await ttRun(ttScrollStep);
+    still = s.atEnd && s.height === lastH ? still + 1 : 0;
+    lastH = s.height;
+    await ttPause();
+  }
+  return { tiles: [...map.values()], complete: false };
+}
+
 /* ---------- Commando's ---------- */
 const handlers = {
   async ping() { return { version: VERSION }; },
@@ -153,9 +233,40 @@ const handlers = {
     return { items: feedItems(j), next: j.more_available ? (j.next_max_id || null) : null };
   },
 
+  async ttCollections() {
+    await ttTab();
+    const profile = await ttWait(() => ttRun(ttProfile), 15000);
+    if (!profile) throw ttLoginError();
+    await ttOpenFavorites(profile);
+    // De subtab Collecties reageert pas als Favorieten geladen is; daarom tot drie keer proberen.
+    let n = 0;
+    for (let i = 0; i < 3 && !n; i++) {
+      await ttRun(ttClick, '[data-e2e="sub-tab-collections"]');
+      n = await ttWait(async () => (await ttRun(ttReadCollections)).length, 5000);
+    }
+    if (!n) throw fail('TikTok toont je collecties niet.', 'http');
+    let last = -1, same = 0;
+    for (let i = 0; i < 40 && same < 3; i++) {
+      await ttRun(ttScrollStep);
+      await ttPause();
+      const c = (await ttRun(ttReadCollections)).length;
+      same = c === last ? same + 1 : 0;
+      last = c;
+    }
+    return { profile, collections: await ttRun(ttReadCollections) };
+  },
+
+  async ttList(args) { return ttCollect(args || {}); },
+
+  async ttClose() {
+    if (ttWin) { const w = ttWin; ttWin = null; try { await chrome.windows.remove(w.windowId); } catch {} }
+    return {};
+  },
+
   async bytes({ url }) {
     const host = new URL(url).hostname;
-    if (!/(^|\.)(cdninstagram\.com|fbcdn\.net)$/.test(host)) throw fail('Host niet toegestaan', 'host');
+    const isTt = /(^|\.)tiktokcdn(-eu|-us)?\.com$/.test(host);
+    if (!isTt && !/(^|\.)(cdninstagram\.com|fbcdn\.net)$/.test(host)) throw fail('Host niet toegestaan', 'host');
     // Eerst direct; lukt dat niet, dan vanuit een instagram.com-tab (zelfde context als Instagram zelf).
     let res = null, status = 0;
     try {
@@ -164,9 +275,9 @@ const handlers = {
       if (r.ok) res = { buf: new Uint8Array(await r.arrayBuffer()), mime: r.headers.get('content-type') || 'image/jpeg' };
     } catch (e) { status = e.message; }
     if (!res) {
-      const tabId = await igTabId();
+      const tabId = isTt ? await ttTab() : await igTabId();
       const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId }, world: 'MAIN', args: [url],
+        target: { tabId }, world: isTt ? 'ISOLATED' : 'MAIN', args: [url],
         func: async (u) => {
           try {
             const r = await fetch(u, { credentials: 'omit' });

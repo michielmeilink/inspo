@@ -56,9 +56,24 @@ function ttReadCollections() {
   return out;
 }
 
-/** Eén stap scrollen, zodat TikTok de volgende tegels laadt. */
+/** Eén schermhoogte verder scrollen. Per scherm, zodat elke cover even in beeld komt en laadt (lazy load);
+ *  onderaan laadt TikTok de volgende tegels. atEnd = de onderkant is bereikt. */
 function ttScrollStep() {
+  window.scrollBy(0, Math.round(window.innerHeight * 0.8));
   const h = document.documentElement.scrollHeight || document.body.scrollHeight;
-  window.scrollTo(0, h);
-  return { height: h };
+  return { height: h, atEnd: window.innerHeight + window.scrollY >= h - 5 };
+}
+
+/** Een tab of subtab openen (Favorieten, Collecties). Eerst focus: zonder focus reageerde de subtab niet. */
+function ttClick(selector) {
+  const el = document.querySelector(selector);
+  if (!el) return false;
+  el.focus();
+  el.click();
+  return true;
+}
+
+/** Staat er een knop "Inloggen"? Dan ben je in deze browser niet ingelogd op TikTok. */
+function ttLoggedOut() {
+  return !!document.querySelector('[data-e2e="top-login-button"]');
 }
