@@ -609,14 +609,21 @@ function collCheckHtml(check) {
   if (!check) return 'Collecties zijn nog niet gecontroleerd. Dat gebeurt bij de volgende sync.';
   const when = fmtDate(check.at, true);
   const bad = check.colls.filter(r => r.skipped || !r.ig || r.local !== r.ig || (r.extra && r.extra.length) || (r.seen != null && r.seen !== r.ig));
-  const head = `Collecties gecontroleerd op ${when}${check.complete ? '' : ' (sync gestopt, niet alle collecties gezien)'}: `;
-  if (!bad.length) return esc(head + `alle ${check.colls.length} collecties kloppen met Instagram.`);
-  const link = (code) => `<a href="https://www.instagram.com/p/${encodeURIComponent(code)}/" target="_blank" rel="noopener">${esc(code)}</a>`;
+  // Rijen met src:'tt' komen van TikTok (syncTikTok), de rest van Instagram.
+  const bron = check.colls.some(r => r.src === 'tt') ? 'Instagram en TikTok' : 'Instagram';
+  const head = `Collecties gecontroleerd met ${bron} op ${when}${check.complete ? '' : ' (sync gestopt, niet alle collecties gezien)'}: `;
+  if (!bad.length) return esc(head + `alle ${check.colls.length} collecties kloppen.`);
+  const link = (code, src) => {
+    const p = src === 'tt' ? state.db && state.db.posts['tt:' + code] : null;
+    const href = src === 'tt' ? (p ? postUrl(p) : `https://www.tiktok.com/@/video/${encodeURIComponent(code)}`) : `https://www.instagram.com/p/${encodeURIComponent(code)}/`;
+    return `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(code)}</a>`;
+  };
   return esc(head + `${bad.length} ${bad.length === 1 ? 'wijkt' : 'wijken'} af.`) + '<ul class="ccheck">' + bad.map((r) => {
-    if (r.skipped) return `<li><b>${esc(r.name)}</b>: Instagram gaf deze collectie niet terug.</li>`;
-    const parts = [`Instagram meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
-    if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`Instagram gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
-    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op Instagram: ${r.extra.map(link).join(', ')}.`);
+    const naam = r.src === 'tt' ? 'TikTok' : 'Instagram';
+    if (r.skipped) return `<li><b>${esc(r.name)}</b>: ${naam} gaf deze collectie niet terug.</li>`;
+    const parts = [`${naam} meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
+    if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`${naam} gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
+    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam}: ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
     return `<li><b>${esc(r.name)}</b>: ${parts.map(x => x.includes('<a') ? x : esc(x)).join(' ')}</li>`;
   }).join('') + '</ul>';
 }
@@ -639,6 +646,8 @@ function updateSyncUi() {
     const miss = missingThumbs();
     s.textContent = `Extensie ${ext.version} is actief. `
       + (state.db.syncedAt ? `Laatste volledige sync: ${fmtDate(state.db.syncedAt, true)}. ` : 'Nog geen volledige sync. ')
+      + (!ttSupported() ? 'Herlaad de extensie (versie 1.3.0) om ook TikTok te syncen. '
+        : state.db.ttSyncedAt ? `Laatste TikTok-sync: ${fmtDate(state.db.ttSyncedAt, true)}. ` : 'TikTok is nog niet gesynct. ')
       + (miss ? `${miss} posts hebben nog geen thumbnail.` : 'Alle posts hebben een thumbnail.')
       + (sync.lastError ? ` Laatste fout: ${sync.lastError}` : '');
   }
@@ -2014,8 +2023,8 @@ function tileHtml(p, i) {
 function cropHtml(p) {
   const name = esc(who(p));
   if (p.gone) return `<div class="crop gone"><span class="ph">${name}<br>niet meer beschikbaar</span></div>`;
-  // TikTok geeft geen thumbnails; een speler per tegel laat TikTok (Akamai) blokkeren. Dus een kaart zonder iframe.
-  if (p.src === 'tt') return `<div class="crop ttcard"><span class="ph">tiktok${p.savedAt ? `<br>${fmtDate(p.savedAt)}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
+  // TikTok zonder thumbnail (nog niet gesynct): een kaart zonder iframe. Een speler per tegel laat TikTok (Akamai) blokkeren.
+  if (p.src === 'tt' && !p.thumb) return `<div class="crop ttcard"><span class="ph">tiktok${p.savedAt ? `<br>${fmtDate(p.savedAt)}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
   if (p.thumb) {
     const u = thumbMem.get(p.thumb);
     return `<div class="crop thumb"><img alt=""${u ? ` class="in" src="${u}"` : ''} data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
@@ -2318,7 +2327,8 @@ function ghostFill(p) {
   g.dataset.code = p ? p.code : '';
   if (!p) { g.innerHTML = ''; return; }
   const r = p.w && p.h ? p.w / p.h : (p.type === 'p' ? 0.8 : 9 / 16);
-  g.innerHTML = `<div class="crop big${p.src === 'tt' ? ' ttcard' : ''}" style="--r:${r}">${p.src === 'tt' ? '<i class="tt-play"></i>' : ''}</div>`;
+  const card = p.src === 'tt' && !p.thumb;
+  g.innerHTML = `<div class="crop big${card ? ' ttcard' : ''}" style="--r:${r}">${card ? '<i class="tt-play"></i>' : ''}</div>`;
   if (!p.thumb) return;
   const put = (u) => { if (g.dataset.code !== p.code) return; const img = new Image(); img.alt = ''; img.src = u; g.firstElementChild?.append(img); };
   const u = thumbMem.get(p.thumb);
