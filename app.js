@@ -131,6 +131,7 @@ function mergeInto(out, remote) {
   if ((remote.syncedAt || 0) > (out.syncedAt || 0)) out.syncedAt = remote.syncedAt;
   if (!out.ytClient && remote.ytClient) out.ytClient = remote.ytClient;
   if ((remote.ytSyncedAt || 0) > (out.ytSyncedAt || 0)) out.ytSyncedAt = remote.ytSyncedAt;
+  if ((remote.ttSyncedAt || 0) > (out.ttSyncedAt || 0)) out.ttSyncedAt = remote.ttSyncedAt;
   if (remote.collCheck && (!out.collCheck || remote.collCheck.at > out.collCheck.at)) out.collCheck = remote.collCheck;
   for (const c of remote.collections || []) if (!out.collections.includes(c)) out.collections.push(c);
   for (const [code, rp] of Object.entries(remote.posts || {})) {
@@ -661,6 +662,7 @@ async function runSync() {
   const incremental = !!db.syncedAt;
   const start = Date.now();
   let order = 0, added = 0, made = 0, failedInRow = 0, batch = [];
+  let check = null, ttNote = '';
   const skipped = [];
 
   const flush = async () => {
@@ -737,12 +739,13 @@ async function runSync() {
     if (!sync.stop) {
       const { collections } = await extCall('collections');
       // Controle per collectie: wat Instagram meldt, wat het teruggeeft en wat inspo heeft. Zie collCheckText.
-      const check = db.collCheck = { at: Date.now(), colls: [], complete: false };
+      check = db.collCheck = { at: Date.now(), colls: [], complete: false };
       for (const c of collections) {
         if (sync.stop) break;
         if (!db.collections.includes(c.name)) db.collections.push(c.name);
         await politePause();
-        const have = () => Object.values(db.posts).filter(p => p.collections.includes(c.name)).length;
+        // Alleen Instagram-posts tellen: een gelijknamige TikTok-collectie zit in dezelfde inspo-collectie.
+        const have = () => Object.values(db.posts).filter(p => !p.src && p.collections.includes(c.name)).length;
         const seen = new Set();
         let full = false;
         try {
@@ -784,6 +787,18 @@ async function runSync() {
         throw e;
       }
     }
+    // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
+    if (!sync.stop && ttSupported()) {
+      try {
+        const r = await syncTikTok({ makeThumb, check, incremental: !!db.ttSyncedAt });
+        added += r.added;
+      } catch (e) {
+        sync.lastError = 'tiktok: ' + e.message;
+        ttNote = ` TikTok: ${e.message}`;
+      } finally {
+        extCall('ttClose', {}, 15000).catch(() => {});
+      }
+    }
     await flush();
     if (!sync.stop) { db.syncedAt = Date.now(); delete db.syncStartedAt; }
     markDirty();
@@ -791,7 +806,7 @@ async function runSync() {
     toast(sync.stop
       ? `Sync gestopt na ${made} thumbnails. De volgende sync gaat verder.`
       : `Sync klaar: ${added} nieuwe posts, ${made} thumbnails${left ? `, ${left} posts nog zonder` : ''}.`
-        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : ''), skipped.length ? 9000 : 3800);
+        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : '') + ttNote, skipped.length || ttNote ? 9000 : 3800);
   } catch (e) {
     sync.lastError = e.message;
     try { await flush(); } catch (e2) { sync.lastError += ` (opslaan mislukte ook: ${e2.message})`; }
@@ -1844,6 +1859,85 @@ function addTikToks(db, list) {
   return added;
 }
 
+/* ---------- TikTok-sync (extensie 1.3.0+) ----------
+ * De extensie leest je eigen favorieten- en collectiepagina's op tiktok.com (zie extension/tiktok.js).
+ * Zelfde patroon als Instagram: posts aanvullen, collecties koppelen, thumbnails meteen per tegel,
+ * en een collectiecontrole. Gelijknamige collecties (TikTok en Instagram, of twee keer "Colombia")
+ * zijn in inspo één collectie; elke bron telt alleen zijn eigen posts. */
+const TT_LONG = 20 * 60e3;   // één lijst doorscrollen kan minuten duren
+function verGte(v, min) {
+  const a = String(v || '0').split('.').map(Number), b = min.split('.').map(Number);
+  for (let i = 0; i < b.length; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i]; }
+  return true;
+}
+const ttSupported = () => ext.ready && verGte(ext.version, '1.3.0');
+
+async function syncTikTok({ makeThumb, check, incremental }) {
+  const db = state.db;
+  const start = Date.now();
+  let order = 0, added = 0, done = 0;
+  const { profile, collections } = await extCall('ttCollections', {}, TT_LONG);
+
+  // Eén tegel verwerken: post aanmaken of aanvullen, collectie koppelen, thumbnail maken.
+  const take = async (t, collection) => {
+    const code = 'tt:' + t.vid;
+    let p = db.posts[code];
+    if (!p) {
+      addPost(db, { code, type: 'tiktok', owner: t.owner, caption: t.caption, savedAt: start - (order++) * 1000 });
+      p = db.posts[code];
+      Object.assign(p, { src: 'tt', vid: t.vid, w: 9, h: 16, url: `https://www.tiktok.com/@${t.owner}/video/${t.vid}` });
+      added++;
+    } else {
+      if (!p.owner && t.owner) p.owner = t.owner;
+      if (!p.caption && t.caption) p.caption = t.caption;
+    }
+    if (collection && !p.collections.includes(collection)) p.collections.push(collection);
+    if (!p.thumb && !p.hidden && t.cover) { await makeThumb(p, t.cover); await pause(60); }
+    if (++done % 10 === 0) progress(-1, `tiktok, ${done} posts`);
+  };
+  const ttPosts = () => Object.values(db.posts).filter(p => p.src === 'tt');
+
+  // Favorieten: incrementeel stopt de extensie na 12 bekende op rij. Posts zonder thumbnail tellen niet als bekend.
+  progress(-1, 'tiktok-favorieten');
+  const known = incremental ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
+  const fav = await extCall('ttList', { url: profile + '?tab=favorites', known }, TT_LONG);
+  for (const t of fav.tiles) { if (sync.stop) return { added }; await take(t, null); }
+
+  // Collecties, gegroepeerd op naam.
+  const byName = new Map();
+  for (const c of collections) {
+    const g = byName.get(c.name) || { name: c.name, count: 0, list: [] };
+    g.count += c.count || 0; g.list.push(c);
+    byName.set(c.name, g);
+  }
+  const rows = [];
+  for (const g of byName.values()) {
+    if (sync.stop) break;
+    if (!db.collections.includes(g.name)) db.collections.push(g.name);
+    const mine = () => ttPosts().filter(p => p.collections.includes(g.name));
+    if (incremental && g.count && mine().length === g.count && mine().every(p => p.thumb || p.hidden)) {
+      rows.push({ name: g.name, src: 'tt', ig: g.count, local: g.count });
+      continue;
+    }
+    const seen = new Set();
+    let complete = true;
+    for (const c of g.list) {
+      if (sync.stop) break;
+      await politePause();
+      progress(-1, `tiktok-collectie ${g.name}`);
+      const r = await extCall('ttList', { url: c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}` }, TT_LONG);
+      complete = complete && r.complete;
+      for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
+    }
+    const row = { name: g.name, src: 'tt', ig: g.count, local: mine().length };
+    if (complete && !sync.stop) { row.seen = seen.size; row.extra = mine().filter(p => !seen.has(p.code)).map(p => p.vid); }
+    rows.push(row);
+  }
+  if (check) check.colls.push(...rows);
+  if (!sync.stop) db.ttSyncedAt = Date.now();
+  return { added };
+}
+
 /* ---------- Render ---------- */
 const MONTHS = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 function fmtDate(ms, long = false) {
@@ -2472,7 +2566,7 @@ function bind() {
   });
   $('#ySync').addEventListener('click', () => { $('#settings').close(); syncYouTube(); });
   $('#xSync').addEventListener('click', () => { $('#settings').close(); runSync(); });
-  $('#xFull').addEventListener('click', () => { if (sync.running) return; delete state.db.syncedAt; $('#settings').close(); runSync(); });
+  $('#xFull').addEventListener('click', () => { if (sync.running) return; delete state.db.syncedAt; delete state.db.ttSyncedAt; $('#settings').close(); runSync(); });
 
   // Instellingen
   $('#btnSettings').addEventListener('click', openSettings);

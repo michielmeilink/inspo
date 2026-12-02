@@ -51,7 +51,8 @@ function ttReadCollections() {
     const lines = a.innerText.split('\n').map(s => s.trim()).filter(Boolean);
     const countLine = lines.find(s => /^\d[\d.,]*\s+video/i.test(s)) || '';
     const name = lines.find(s => s !== countLine) || decodeURIComponent(m[1]);
-    out.push({ id: m[2], name, count: parseInt(countLine.replace(/[.,]/g, ''), 10) || 0 });
+    // url: TikToks eigen link (zelf coderen kan anders uitvallen bij namen als "Vietnam + Laos").
+    out.push({ id: m[2], name, count: parseInt(countLine.replace(/[.,]/g, ''), 10) || 0, url: a.href.split(/[?#]/)[0] });
   }
   return out;
 }
