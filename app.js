@@ -801,7 +801,11 @@ async function runSync() {
       }
     }
    } catch (e) {
-    igError = e;
+    // 'gone' hoort bij één losse post (die vangen de collecties en de losse posts zelf af). Komt hij hier, dan gaf
+    // Instagram de saved-feed of de collectielijst niet terug: in de praktijk niet (goed) ingelogd in deze browser.
+    igError = e.code === 'gone'
+      ? Object.assign(new Error('Instagram gaf je opgeslagen posts niet terug. Log in op instagram.com in deze browser en probeer het opnieuw.'), { code: 'login' })
+      : e;
    }
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
     if (!sync.stop && ttSupported()) {

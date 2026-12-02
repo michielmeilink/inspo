@@ -276,6 +276,13 @@ export async function run() {
       ok(d.ttSynced > 0, 'TikTok wel klaar');
       ok(d.started, 'onderbroken Instagram-sync blijft gemarkeerd om te hervatten');
     });
+    await test('"Post niet gevonden" uit de saved-feed wordt een duidelijke inlogmelding', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { window.__mock.savedPage = async () => { throw Object.assign(new Error('Post niet gevonden'), { code: 'gone' }); }; });
+      const r = await syncNow(page);
+      ok(/^instagram: .*Log in op instagram\.com/.test(r.err), 'fout: ' + r.err);
+      ok(!/Post niet gevonden/.test(r.err), 'geen misleidende melding: ' + r.err);
+    });
     await test('Instagram én TikTok mislukken: beide fouten in de melding', async () => {
       const { page } = await boot(browser, base);
       await page.evaluate(() => {
