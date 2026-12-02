@@ -54,7 +54,11 @@ function fakeChrome(page, site) {
     },
     scripting: {
       executeScript: async ({ func, args = [], world }) => {
-        if (world === 'MAIN') throw new Error('MAIN-wereld is niet toegestaan op TikTok');
+        if (world === 'MAIN') {
+          // Alleen de Instagram-terugval mag MAIN gebruiken; site.igPage bepaalt wat instagram.com teruggeeft.
+          if (!site.igPage) throw new Error('MAIN-wereld is niet toegestaan op TikTok');
+          return [{ result: site.igPage }];
+        }
         const result = await page.evaluate(`(${func.toString()})(...${JSON.stringify(args)})`);
         return [{ result }];
       },
@@ -65,7 +69,7 @@ function fakeChrome(page, site) {
 
 async function loadBackground(page, site) {
   const { chrome, calls, tab } = fakeChrome(page, site);
-  const ctx = { chrome, console, setTimeout, clearTimeout, URL, fetch: async (u) => { calls.fetched.push(u); return new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg' } }); }, btoa, atob, Response };
+  const ctx = { chrome, console, setTimeout, clearTimeout, URL, fetch: async (u) => { calls.fetched.push(u); if (site.igPage && /instagram\.com/.test(u)) return new Response(site.igPage.text, { status: site.igPage.status }); return new Response(new Uint8Array([255, 216, 255]), { headers: { 'content-type': 'image/jpeg' } }); }, btoa, atob, Response };
   ctx.self = ctx;
   ctx.importScripts = (...files) => files.forEach(f => vm.runInContext(read(f), ctx, { filename: f }));
   vm.createContext(ctx);
@@ -82,9 +86,9 @@ export async function run() {
   };
   try {
     console.log('background.js — TikTok-commando\'s');
-    await test('manifest: versie 1.3.0, TikTok-hosts, tiktok.js aanwezig', async () => {
+    await test('manifest: versie 1.3.1, TikTok-hosts, tiktok.js aanwezig', async () => {
       const m = JSON.parse(read('manifest.json'));
-      eq(m.version, '1.3.0');
+      eq(m.version, '1.3.1');
       for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
         ok(m.host_permissions.includes(h), 'mist ' + h);
       ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));
@@ -160,6 +164,13 @@ export async function run() {
       await h.ttCollections({}).catch(() => {});
       await h.ttClose({});
       eq(calls.removed, 1);
+    });
+    await test('Instagram geeft een inlogpagina (HTML, status 200): foutcode login met duidelijke melding', async () => {
+      const { h } = await fresh({ igPage: { status: 200, text: '<!DOCTYPE html><html lang="nl"><body>inloggen</body></html>' } });
+      let err = null;
+      try { await h.savedPage({}); } catch (e) { err = e; }
+      eq(err && err.code, 'login');
+      ok(/Log in op instagram\.com/.test(err.message), err.message);
     });
     await test('bytes: TikTok-CDN toegestaan, andere host geweigerd', async () => {
       const { h, calls } = await fresh({});

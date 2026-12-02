@@ -265,6 +265,26 @@ export async function run() {
       await syncNow(page);
       eq(await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known), [], 'volledig');
     });
+    await test('Instagram-fout houdt TikTok niet tegen; Instagram niet als klaar gemarkeerd', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { window.__mock.savedPage = async () => { throw Object.assign(new Error('Log in op instagram.com in deze browser en probeer het opnieuw.'), { code: 'login' }); }; });
+      const r = await syncNow(page);
+      ok(/^instagram: Log in op instagram\.com/.test(r.err), 'fout: ' + r.err);
+      const d = await db(page, () => ({ tt: Object.values(state.db.posts).filter(p => p.src === 'tt' && p.thumb).length, synced: state.db.syncedAt, ttSynced: state.db.ttSyncedAt, started: state.db.syncStartedAt }));
+      eq(d.tt, 3, 'TikTok-posts met thumb');
+      ok(!d.synced, 'Instagram niet als klaar gemarkeerd');
+      ok(d.ttSynced > 0, 'TikTok wel klaar');
+      ok(d.started, 'onderbroken Instagram-sync blijft gemarkeerd om te hervatten');
+    });
+    await test('Instagram én TikTok mislukken: beide fouten in de melding', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => {
+        window.__mock.savedPage = async () => { throw Object.assign(new Error('Log in op instagram.com.'), { code: 'login' }); };
+        window.__mock.ttCollections = async () => { throw Object.assign(new Error('Log in op tiktok.com.'), { code: 'login' }); };
+      });
+      const r = await syncNow(page);
+      ok(/instagram: Log in op instagram\.com\..*tiktok: Log in op tiktok\.com\./.test(r.err), 'fout: ' + r.err);
+    });
     await test('oude extensie (1.2.0): geen TikTok-aanroepen, geen fout', async () => {
       const { page } = await boot(browser, base, { version: '1.2.0' });
       const r = await syncNow(page);

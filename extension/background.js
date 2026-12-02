@@ -73,7 +73,8 @@ async function api(path) {
   if (looksJson(res.text)) { try { j = JSON.parse(res.text); } catch {} }
   const msg = (j && j.message) || '';
   if (res.status === 429) throw fail('Instagram vraagt om even te wachten. Probeer het over een uur opnieuw.', 'rate');
-  if (/login_required|checkpoint/.test(msg) || res.status === 401) throw fail('Log in op instagram.com in deze browser en probeer het opnieuw.', 'login');
+  // Een HTML-pagina met status 200 (ook via de tab) = Instagram stuurt je naar het inlogscherm.
+  if (/login_required|checkpoint/.test(msg) || res.status === 401 || (res.status === 200 && !j)) throw fail('Log in op instagram.com in deze browser en probeer het opnieuw.', 'login');
   if (res.status === 404 || (res.status === 400 && /media|not found|invalid/i.test(msg))) throw fail('Post niet gevonden', 'gone');
   if (res.status !== 200 || !j) throw fail(`Instagram gaf status ${res.status}${msg ? ': ' + msg : ''}.`, 'http');
   if (j.status === 'fail') throw fail(msg || 'Instagram weigerde het verzoek.', 'fail');

@@ -95,7 +95,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
     - `db.ttSyncedAt` is los van `syncedAt`. "alles opnieuw synchroniseren" wist ze allebei. `runSync` legt `ttIncremental` aan het begin vast, omdat een flush via `mergeInto` `ttSyncedAt` anders terugzet.
     - `ttSyncedAt` wordt alleen gezet als de favorieten tot het einde of tot de bekende posts zijn gelezen. Anders volgt de fout "favorieten niet helemaal gelezen" en loopt de volgende sync alles door.
     - `p.ttSeen` = gezien op TikTok. Mist een post met `ttSeen` een thumbnail, dan lopen de favorieten helemaal door (zonder `known`). Export-posts die geen favoriet meer zijn, krijgen geen `ttSeen` en veroorzaken dus geen eindeloze volledige runs.
-    - Een TikTok-fout (bijv. `login`) wordt `sync.lastError = 'tiktok: …'`; het Instagram-werk blijft bewaard.
+    - Fouten per bron houden elkaar niet tegen. Een TikTok-fout wordt `tiktok: …`; het Instagram-werk blijft bewaard. Een Instagram-fout (`igError` in `runSync`) laat TikTok gewoon draaien. Daarna wordt `sync.lastError` `instagram: … tiktok: …`, `syncedAt` wordt niet gezet en `syncStartedAt` blijft staan, zodat de volgende sync hervat.
   - **Collecties samengevoegd** (besluit van Michiel): een TikTok- en een Instagram-collectie met dezelfde naam zijn één inspo-collectie.
     - Les: de vroege stop van Instagram (`have()`) telt daarom alleen `!p.src`. Anders telt "Food" de TikToks mee en stopt de Instagram-walk te vroeg.
     - TikTok telt alleen `src === 'tt'`.
@@ -118,7 +118,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - Eerst probeert hij `fetch` direct vanuit de extensie. Bij 401/403 of een antwoord dat geen JSON is, voert hij het verzoek uit in een instagram.com-tab via `chrome.scripting.executeScript({world:'MAIN'})`.
   - TikTok: zie "Bronnen" hierboven (`tiktok.js`, eigen venster, geïsoleerde wereld).
   - Commando's: `ping`, `media` (`/api/v1/media/{id}/info/`; het id volgt uit de shortcode via base64-decode), `savedPage` (`/api/v1/feed/saved/posts/`), `collections` (`/api/v1/collections/list/`), `collectionPage` (`/api/v1/feed/collection/{id}/posts/`) en `bytes` (CDN-afbeelding als base64, alleen `cdninstagram.com`/`fbcdn.net`; lukt dat direct niet, dan via de instagram.com-tab).
-  - Foutcodes: `rate` (429), `login`, `gone`, `http`. Het dashboard toont die als melding.
+  - Foutcodes: `rate` (429), `login`, `gone`, `http`. Het dashboard toont die als melding. Een HTML-pagina met status 200 (ook via de tab) = niet ingelogd → `login` (2 dec 2026; gaf eerst de vage melding "Instagram gaf status 200").
 - Na een wijziging aan de extensie moet Michiel in `chrome://extensions` op herladen klikken.
 - Dit is niet getest tegen een echte Instagram-sessie vanuit Claude. Michiel heeft bevestigd dat de sync werkt (26 nov 2026). De interne API van Instagram kan veranderen.
 

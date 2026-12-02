@@ -745,6 +745,9 @@ async function runSync() {
   };
 
   try {
+   // Instagram. Een fout hier (bijv. niet ingelogd) houdt TikTok niet tegen; hij komt aan het eind in de melding.
+   let igError = null;
+   try {
     await walk((maxId) => extCall('savedPage', { maxId }), null, 'opgeslagen');
     if (!sync.stop) {
       const { collections } = await extCall('collections');
@@ -797,26 +800,33 @@ async function runSync() {
         throw e;
       }
     }
+   } catch (e) {
+    igError = e;
+   }
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
     if (!sync.stop && ttSupported()) {
       try {
         const r = await syncTikTok({ makeThumb, check, incremental: ttIncremental });
         added += r.added;
       } catch (e) {
-        sync.lastError = 'tiktok: ' + e.message;
-        ttNote = ` TikTok: ${e.message}`;
+        ttNote = 'tiktok: ' + e.message;
       } finally {
         extCall('ttClose', {}, 15000).catch(() => {});
       }
     }
     await flush();
+    if (igError) {
+      // Instagram niet als klaar markeren: syncStartedAt blijft staan, zodat de volgende sync hervat.
+      throw Object.assign(new Error(['instagram: ' + igError.message, ttNote].filter(Boolean).join(' ')), { code: igError.code });
+    }
+    if (ttNote) sync.lastError = ttNote;
     if (!sync.stop) { db.syncedAt = Date.now(); delete db.syncStartedAt; }
     markDirty();
     const left = missingThumbs();
     toast(sync.stop
       ? `Sync gestopt na ${made} thumbnails. De volgende sync gaat verder.`
       : `Sync klaar: ${added} nieuwe posts, ${made} thumbnails${left ? `, ${left} posts nog zonder` : ''}.`
-        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : '') + ttNote, skipped.length || ttNote ? 9000 : 3800);
+        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : '') + (ttNote ? ' ' + ttNote : ''), skipped.length || ttNote ? 9000 : 3800);
   } catch (e) {
     sync.lastError = e.message;
     try { await flush(); } catch (e2) { sync.lastError += ` (opslaan mislukte ook: ${e2.message})`; }
