@@ -1091,7 +1091,7 @@ function mountPlayer(crop, p, m, idx) {
   v.addEventListener('error', () => {
     if (!player || player.v !== v) return;
     destroyPlayer();
-    if (it.frame) { frameBlocked(crop, p); return; }
+    if (it.frame) { frameBlocked(crop, p, v.errorCode); return; }
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -1100,7 +1100,7 @@ function mountPlayer(crop, p, m, idx) {
   wrap.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'play') togglePlay();
-    else if (act === 'mute') { v.muted = !v.muted; if (!isMobile()) store.set('muted', v.muted); }
+    else if (act === 'mute') { v.muted = !v.muted; rememberSound(v.muted); }
     else if (act === 'rate') {
       const rates = [1, 0.5, 0.25, 2];
       v.playbackRate = rates[(rates.indexOf(v.playbackRate) + 1) % rates.length];
@@ -1131,12 +1131,17 @@ function mountPlayer(crop, p, m, idx) {
   wrap.addEventListener('pointermove', wake);
   wake();
 
-  // Op mobiel altijd gedempt starten, zodat afspelen meteen mag; geluid aan blijft per video.
-  v.muted = isMobile() ? true : store.get('muted', false);
+  // Desktop: keuze bewaard in insp.muted. Mobiel: gedempt tot je in deze sessie geluid aanzet, dan houden
+  // volgende video's het geluid. Blokkeert de browser afspelen met geluid, dan gedempt verder (automuted).
+  v.muted = isMobile() ? !mobileSound : store.get('muted', false);
+  v.addEventListener('automuted', () => { if (isMobile()) mobileSound = false; });
   v.src = it.video;
   syncUi();
-  v.play().catch(() => { v.muted = true; v.play().catch(syncUi); });
+  v.play().catch(() => { v.muted = true; if (isMobile()) mobileSound = false; v.play().catch(syncUi); });
 }
+// Geluidskeuze: desktop bewaart hem, mobiel onthoudt hem alleen in deze sessie (autoplay met geluid vraagt een tik).
+let mobileSound = false;
+function rememberSound(muted) { if (isMobile()) mobileSound = !muted; else store.set('muted', muted); }
 function setKeysHint(video, n) {
   const parts = [];
   if (n > 1) parts.push('pijl omhoog en omlaag vorige of volgende slide', `1 tot ${Math.min(n, 9)} direct naar een slide`);
@@ -1177,7 +1182,7 @@ function playerKey(e) {
   else if (k === 'l') v.currentTime = Math.min(v.duration || 0, v.currentTime + 5);
   else if (k === ',') { v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / 30); }
   else if (k === '.') { v.pause(); v.currentTime = v.currentTime + 1 / 30; }
-  else if (k === 'm') { v.muted = !v.muted; store.set('muted', v.muted); }
+  else if (k === 'm') { v.muted = !v.muted; rememberSound(v.muted); }
   else return false;
   e.preventDefault();
   player.wake?.();
@@ -1720,7 +1725,7 @@ class FrameMedia extends EventTarget {
       this._cmd('play');
       // Autoplay met geluid geblokkeerd? Dan gedempt starten, zoals bij de gewone speler.
       // TikTok laadt na onPlayerReady nog een tijd; te vroeg dempen zette elke TikTok op stil.
-      setTimeout(() => { if (this._paused && !this.played && this.want && !this._muted) { this.muted = true; this._cmd('play'); } }, this.kind === 'tt' ? 6000 : 1500);
+      setTimeout(() => { if (this._paused && !this.played && this.want && !this._muted) { this.muted = true; this._cmd('play'); this._fire('automuted'); } }, this.kind === 'tt' ? 6000 : 1500);
     }
   }
   _msg(e) {
@@ -1748,7 +1753,7 @@ class FrameMedia extends EventTarget {
         this._t = v.currentTime || 0; this._at = performance.now();
         if (v.duration && !this._d) { this._d = v.duration; this._fire('loadedmetadata'); }
       } else if (d.type === 'onMute' && typeof v === 'boolean' && v !== this._muted) { this._muted = v; this._fire('volumechange'); }
-      else if (d.type === 'onPlayerError') this._fire('error');
+      else if (d.type === 'onPlayerError') { this.errorCode = v && v.errorCode; this._fire('error'); }
     }
   }
   get currentTime() {
@@ -1775,11 +1780,16 @@ class FrameMedia extends EventTarget {
 }
 
 /* Afspelen kan niet in het dashboard (bijv. insluiten uitgezet door de maker): link naar de bron. */
-function frameBlocked(crop, p) {
+function frameBlocked(crop, p, code) {
   crop.classList.remove('loading');
   crop.querySelector('.blocked')?.remove();
+  // Thumbnail laten staan, zodat je ziet welke post het is.
+  const u = p.thumb && thumbMem.get(p.thumb);
+  if (u && !crop.querySelector('img')) crop.insertAdjacentHTML('afterbegin', `<img class="still" alt="" src="${esc(u)}">`);
+  // 2005 = TikTok weigert tijdelijk (te veel spelers geladen vanaf dit adres).
+  const why = code === 2005 ? 'tiktok blokkeert even, te veel verzoeken' : 'afspelen kan hier niet';
   crop.insertAdjacentHTML('beforeend', `<a class="blocked" href="${esc(postUrl(p))}" target="_blank" rel="noopener">
-    <span>afspelen kan hier niet</span><b>open in ${SRC_NAME[srcOf(p)]}</b></a>`);
+    <span>${why}</span><b>open in ${SRC_NAME[srcOf(p)]}</b></a>`);
 }
 
 /* ---------- YouTube-sync (officiële Data API v3) ----------
@@ -2130,6 +2140,7 @@ function renderRail() {
   if (!rows.some(r => r[0] === state.view)) state.view = 'all';
   $('#colls').innerHTML = rows.map(([id, label, n]) =>
     `<button class="${id === state.view ? 'on' : ''}" data-view="${esc(id)}"><span>${esc(label)}</span><span class="n">${n}</span></button>`).join('');
+  requestAnimationFrame(revealActiveColl);
 
   const counts = new Map();
   for (const p of posts.filter(inView)) for (const t of p.tags) counts.set(t, (counts.get(t) || 0) + 1);
@@ -2465,6 +2476,67 @@ function ghostFill(p) {
   const u = thumbMem.get(p.thumb);
   if (u) put(u); else thumbUrl(p.thumb).then(put).catch(() => {});
 }
+/* Mobiel: horizontaal vegen over de wall of index = vorige of volgende collectie, in de volgorde van de strook.
+ * touch-action: pan-y op .stage laat verticaal scrollen bij de browser; horizontaal komt hier binnen. */
+function setupWallSwipe() {
+  const stage = $('.stage');
+  let d = null, swallow = false;
+  const views = () => [...$('#colls').querySelectorAll('[data-view]')].map(b => b.dataset.view);
+  const targets = () => [$('#wall'), $('#index')];
+  const move = (x, anim) => targets().forEach(el => {
+    el.style.transition = anim ? 'transform .22s cubic-bezier(.2, .7, .2, 1), opacity .22s' : 'none';
+    el.style.transform = x ? `translateX(${x}px)` : '';
+    el.style.opacity = x ? String(Math.max(.35, 1 - Math.abs(x) / innerWidth)) : '';
+  });
+  stage.addEventListener('pointerdown', (e) => {
+    if (!isMobile() || e.pointerType === 'mouse' || !e.isPrimary || e.target.closest('.bar, .active')) return;
+    d = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, on: false, id: e.pointerId };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.on) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { d = null; return; }   // verticaal: gewoon scrollen
+      if (Math.abs(dx) < 12) return;
+      d.on = true;
+    }
+    const list = views(), i = list.indexOf(state.view);
+    // Aan het begin of eind van de strook: weerstand, geen wissel.
+    const edge = (dx > 0 && i <= 0) || (dx < 0 && i >= list.length - 1);
+    d.dx = edge ? dx / 4 : dx;
+    move(d.dx, false);
+  });
+  const end = (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    const { dx, on, t } = d; d = null;
+    if (!on) return;
+    swallow = true; setTimeout(() => { swallow = false; }, 350);
+    const list = views(), i = list.indexOf(state.view);
+    const fast = Math.abs(dx) / (performance.now() - t) > 0.5 && Math.abs(dx) > 40;
+    const j = (Math.abs(dx) > innerWidth * 0.25 || fast) ? i + (dx < 0 ? 1 : -1) : i;
+    if (j === i || j < 0 || j >= list.length) { move(0, true); return; }
+    const w = innerWidth * (dx < 0 ? -1 : 1);
+    move(w, true);
+    setTimeout(() => {
+      setView(list[j]);
+      move(-w * 0.4, false);
+      requestAnimationFrame(() => requestAnimationFrame(() => move(0, true)));
+    }, 180);
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', (e) => { if (d && e.pointerId === d.id) { d = null; move(0, true); } });
+  // Na een veeg geen klik op de tegel waar je vinger losliet.
+  stage.addEventListener('click', (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); swallow = false; } }, true);
+}
+// De actieve collectie in de strook in beeld houden (mobiel: de strook scrolt horizontaal).
+function revealActiveColl() {
+  if (!isMobile()) return;
+  const b = $('#colls .on');
+  if (!b) return;
+  const strip = $('#colls');
+  const left = b.offsetLeft - (strip.clientWidth - b.offsetWidth) / 2;
+  strip.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+}
 function setupSwipe() {
   const scr = $('#screen'), frame = $('.screen-frame'), ghost = $('#sGhost');
   let drag = null, busy = false, swallow = false;
@@ -2564,10 +2636,25 @@ function setCols(n) {
   document.documentElement.style.setProperty('--cols', n);
   $('#cols').value = n;
 }
+// Telefoon: eigen aantal kolommen (2 tot 4), los van de schuifregelaar op desktop.
+function setMCols(n) {
+  document.documentElement.style.setProperty('--mcols', n);
+  $('#mCols').textContent = n + ' kol';
+}
+// Mobiel: filters en menu klappen open onder de kopregel; er staat er steeds maar één open.
+function toggleRailPanel(cls, force) {
+  const on = force ?? !document.body.classList.contains(cls);
+  for (const [c, id] of [['filters-open', '#btnFilters'], ['menu-open', '#btnMenu']]) {
+    const v = c === cls ? on : (on ? false : document.body.classList.contains(c));
+    document.body.classList.toggle(c, v);
+    $(id).setAttribute('aria-expanded', String(v));
+  }
+}
 function setView(v) { state.view = v; store.set('view', v); state.tag = null; pushNav(); render(); scrollTo({ top: 0 }); }
 
 function bind() {
   setCols(store.get('cols', 6));
+  setMCols(store.get('mcols', 3));
   $('#sort').value = state.sort;
 
   $('#lockForm').addEventListener('submit', async (e) => {
@@ -2607,6 +2694,7 @@ function bind() {
 
   $('#sClose').addEventListener('click', () => closeScreen());
   setupSwipe();
+  setupWallSwipe();
   $('#sPrev').addEventListener('click', () => openPost(state.openIdx - 1));
   $('#sNext').addEventListener('click', () => openPost(state.openIdx + 1));
   $('#sColls').addEventListener('click', (e) => {
@@ -2675,7 +2763,13 @@ function bind() {
   // Filters
   $('#facets').addEventListener('click', onFacetClick);
   $('#active').addEventListener('click', onActiveClick);
-  $('#btnFilters').addEventListener('click', () => document.body.classList.toggle('filters-open'));
+  $('#btnFilters').addEventListener('click', () => toggleRailPanel('filters-open'));
+  $('#btnMenu').addEventListener('click', () => toggleRailPanel('menu-open'));
+  $('.rail-actions').addEventListener('click', (e) => { if (e.target.closest('button')) toggleRailPanel('menu-open', false); });
+  $('#mCols').addEventListener('click', () => {
+    const n = { 2: 3, 3: 4, 4: 2 }[store.get('mcols', 3)] || 3;
+    store.set('mcols', n); setMCols(n);
+  });
   $('#screen').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-sf], [data-hex]');
     if (!b) return;

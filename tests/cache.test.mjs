@@ -95,6 +95,52 @@ export async function run() {
       ok(!r2.includes('unmute'), 'gedempt gekozen blijft gedempt: ' + r2.join(','));
       await page.close();
     });
+    await test('mobiel: horizontaal vegen over de wall wisselt collectie; verticaal en kort vegen niet', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.evaluate(() => setView('all'));
+      const swipe = (dx, dy = 0, steps = 6) => page.evaluate(async ([dx, dy, steps]) => {
+        const el = document.querySelector('#wall .tile') || document.querySelector('#wall');
+        const o = { pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true, clientX: 300, clientY: 400 };
+        el.dispatchEvent(new PointerEvent('pointerdown', o));
+        for (let i = 1; i <= steps; i++) { el.dispatchEvent(new PointerEvent('pointermove', { ...o, clientX: 300 + dx * i / steps, clientY: 400 + dy * i / steps })); await new Promise(r => setTimeout(r, 30)); }
+        el.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: 300 + dx, clientY: 400 + dy }));
+        el.click();   // de klik na het loslaten mag geen post openen
+        await new Promise(r => setTimeout(r, 450));
+        return { view: state.view, open: !document.querySelector('#screen').hidden };
+      }, [dx, dy, steps]);
+      const order = await page.evaluate(() => [...document.querySelectorAll('#colls [data-view]')].map(b => b.dataset.view));
+      let r = await swipe(-200);
+      eq(r, { view: order[1], open: false }, 'naar links = volgende');
+      r = await swipe(200);
+      eq(r.view, order[0], 'naar rechts = vorige');
+      r = await swipe(200);
+      eq(r.view, order[0], 'begin van de strook: blijft');
+      r = await swipe(-40, 0, 6);
+      eq(r.view, order[0], 'korte trage veeg: blijft');
+      r = await swipe(-60, -300);
+      eq(r.view, order[0], 'verticaal: blijft');
+      ok(await page.evaluate(() => !document.querySelector('#wall').style.transform), 'wall terug op zijn plek');
+      await page.close();
+    });
+    await test("mobiel: geluid-aan geldt voor volgende video's in de sessie; geblokkeerd = terug naar gedempt", async () => {
+      const { page } = await boot(browser, base);
+      await page.setViewportSize({ width: 375, height: 812 });
+      const r = await page.evaluate(async () => {
+        const out = [mobileSound];
+        rememberSound(false); out.push(mobileSound, store.get('muted', null));   // geluid aan op mobiel: niet in localStorage
+        const host = document.createElement('div'); document.body.append(host);
+        const v = new FrameMedia('yt', 'x', host); v._cmd = () => {};
+        v.addEventListener('automuted', () => { if (isMobile()) mobileSound = false; });
+        v.muted = false; v.src = 'x'; v.play(); v._onReady();
+        await new Promise(res => setTimeout(res, 1700));   // YouTube-vangnet na 1,5 s: speelt niet → gedempt
+        out.push(v.muted, mobileSound); v.load();
+        return out;
+      });
+      eq(r, [false, true, null, true, false]);
+      await page.close();
+    });
   } finally {
     await browser.close();
     srv.close();

@@ -40,6 +40,12 @@
         <kbd>/</kbd>
       </label>
 
+      <!-- Mobiel: filters (tags + kenmerken) en menu (status, sync, importeer, instellingen) naast het zoekveld -->
+      <div class="m-rail">
+        <button id="btnFilters" class="text" aria-expanded="false">filters</button>
+        <button id="btnMenu" class="text" aria-expanded="false">menu</button>
+      </div>
+
       <nav id="colls" class="list" aria-label="Collecties"></nav>
 
       <div class="tags-wrap">
@@ -52,7 +58,6 @@
       <div class="rail-foot">
         <span id="status" class="status"></span>
         <div class="rail-actions">
-          <button id="btnFilters" class="text only-mobile">filters</button>
           <button id="btnSync" class="text" hidden>sync</button>
           <button id="btnImport" class="text">importeer</button>
           <button id="btnSettings" class="text">instellingen</button>
@@ -74,6 +79,7 @@
             <option value="owner">op account</option>
             <option value="edited">laatst bewerkt</option>
           </select>
+          <button id="mCols" class="text only-mobile" aria-label="Aantal kolommen">3 kol</button>
           <label class="zoom" title="Kolommen"><span class="sr">Kolommen</span><input id="cols" type="range" min="3" max="10" step="1"></label>
         </div>
       </div>

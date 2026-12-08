@@ -66,7 +66,7 @@ textarea.line { resize: vertical; line-height: 1.5; }
 .msg.ok { color: var(--ink); } .msg.err { color: var(--warn); }
 
 /* ---------- Lock ---------- */
-.lock { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.lock { min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 24px 16px; }
 .lock-form { width: min(340px, 100%); display: grid; gap: 18px; }
 .lock-form .mark { font-size: 64px; margin-bottom: 8px; }
 .lock-form p { margin: 0; }
@@ -250,29 +250,62 @@ body.locked .needs-unlock { display: none; }
 }
 .drop span { font-size: 48px; font-weight: 850; font-variation-settings: "wdth" 125; }
 .toast {
-  position: fixed; left: 50%; bottom: 22px; translate: -50% 0; z-index: 50; font-size: 13px;
+  position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 50; font-size: 13px;
   background: var(--ink); color: var(--black); padding: 9px 16px; border-radius: 999px; max-width: calc(100vw - 32px);
 }
 
-/* ---------- Klein scherm ---------- */
+/* ---------- Klein scherm ----------
+ * Kopregel: inspo | zoekveld | filters menu. Daaronder de collecties als veegstrook.
+ * "filters" klapt tags en kenmerken open, "menu" de status en sync/importeer/instellingen. */
 @media (max-width: 900px) {
-  .app { grid-template-columns: 1fr; }
+  /* align-content: start, anders rekt het grid de kop uit als er weinig tegels zijn */
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; align-content: start; min-height: 100svh; }
   .rail {
     position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line);
-    padding: 18px 16px 14px; gap: 14px;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+    gap: 4px 14px; padding: 8px 16px 2px; align-content: start;
   }
-  .rail .mark { font-size: 28px; }
-  .list { flex-direction: row; overflow-x: auto; gap: 16px; scrollbar-width: none; }
-  .list button { width: auto; white-space: nowrap; }
-  .tags-wrap .rail-h { display: none; }
-  .rail-foot { flex-direction: row; display: flex; justify-content: space-between; }
-  .bar { padding: 16px 16px 12px; flex-wrap: wrap; }
-  .bar-title { font-size: 26px; }
+  .rail > * { grid-column: 1 / -1; min-width: 0; }
+  .rail .mark { grid-column: 1; font-size: 26px; }
+  .rail .find { grid-column: 2; }
+  .rail .m-rail { grid-column: 3; display: flex; gap: 14px; }
+  .m-rail button { padding: 12px 0; }
+  .find kbd { display: none; }
+  .list { flex-direction: row; overflow-x: auto; gap: 18px; scrollbar-width: none; }
+  .list button { width: auto; white-space: nowrap; padding: 10px 0; }
+  .tags-wrap, .rail-foot { display: none; }
+  body.filters-open .tags-wrap { display: block; }
+  body.filters-open .tags-wrap .list { flex-wrap: wrap; overflow: visible; gap: 0 16px; }
+  body.filters-open .rail { padding-bottom: 12px; }
+  body.menu-open .rail-foot {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 16px; padding-bottom: 4px;
+  }
+  .rail-actions { flex-wrap: wrap; gap: 0 18px; }
+  .rail-actions button { padding: 12px 0; }
+  /* Status alleen in het menu: een stip op "menu" waarschuwt als er iets mis is of nog niet is opgeslagen. */
+  .rail:has(.status.warn) #btnMenu::after, .rail:has(.status.err) #btnMenu::after {
+    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 5px;
+    vertical-align: middle; background: var(--dim);
+  }
+  .rail:has(.status.err) #btnMenu::after { background: var(--warn); }
+  .bar { padding: 10px 16px 4px; flex-wrap: wrap; align-items: center; gap: 0 16px; }
+  .bar-title { font-size: 24px; line-height: 1.1; }
+  .bar-ctrl { gap: 16px; font-size: 16px; }
+  .bar-ctrl .text { font-size: 16px; }
+  .bar-ctrl .text { padding: 12px 0; }
   .zoom { display: none; }
-  .wall { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stage { touch-action: pan-y; overflow-x: clip; }
+  .wall { grid-template-columns: repeat(var(--mcols, 3), minmax(0, 1fr)); }
   .index { padding: 0 16px 60px; }
-  .index li { grid-template-columns: minmax(0, 1fr) 70px; }
+  .index li { grid-template-columns: minmax(0, 1fr) 70px; min-height: 44px; }
   .index .r-cap, .index .r-coll { display: none; }
+  /* iOS Safari zoomt in op velden met tekst kleiner dan 16px. */
+  input:not([type="checkbox"]):not([type="range"]), textarea, select, .text-select { font-size: max(16px, 1rem); }
+  /* Instellingen schermvullend */
+  dialog { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  .settings { padding: 18px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .settings-head .text { padding: 12px 0; }
+  .grid3 { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -382,7 +415,7 @@ body.locked .needs-unlock { display: none; }
 }
 .sw:hover { transform: scale(1.15); }
 .sw.on { outline: 1px solid var(--ink); outline-offset: 2px; }
-.only-mobile { display: none; }
+.only-mobile, .m-rail { display: none; }
 
 .active { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 0 24px 12px; font-size: 13px; }
 .chip-x {
@@ -434,6 +467,7 @@ body.locked .needs-unlock { display: none; }
   background: linear-gradient(transparent, rgba(0,0,0,.85)); color: var(--ink); text-decoration: none; font-size: 13px;
 }
 .blocked span { color: var(--dim); }
+.crop .still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .55; }
 .blocked:hover b { text-decoration: underline; }
 
 /* Collectiecontrole in instellingen */

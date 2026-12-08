@@ -110,7 +110,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - YouTube: `youtube-nocookie.com/embed` met `enablejsapi=1&controls=0`, handdruk `{event:'listening'}` tot `onReady`, commando's als JSON-string, status uit `infoDelivery`. Getest: autoplay met geluid, j/k/l/m, snelheid, seek.
   - Geluid (8 dec 2026): het vangnet "autoplay met geluid geblokkeerd → dempen" wacht bij TikTok 6 s (YouTube 1,5 s), want TikTok laadt na `onPlayerReady` nog even; eerst dempte het elke TikTok. Start TikTok zelf gedempt terwijl `_wantSound` aan staat, dan stuurt `_setState(1)` alsnog `unmute`.
   - TikTok: postMessage `{type, value, 'x-tiktok-player': true}`, events `onPlayerReady`, `onStateChange`, `onCurrentTime`, `onMute`, `onPlayerError`. Getest en werkt, maar pas nadat de cookiemelding in de TikTok-iframe is weggeklikt. Daarom: geen `onPlayerReady` binnen 5 s, dan klasse `native` (onze bediening weg, direct in de iframe klikken).
-  - Fout (insluiten verboden, video weg): `frameBlocked` toont "open in youtube/tiktok".
+  - Fout (insluiten verboden, video weg): `frameBlocked` toont "open in youtube/tiktok" boven de thumbnail. TikTok-foutcode 2005 (`TOO_MANY_REQUESTS`, tijdelijke blokkade per IP/browser) krijgt de tekst "tiktok blokkeert even".
   - YouTube toont bij pauze altijd zijn eigen overlay; niet te voorkomen.
 - Getest op 27 nov 2026 met nagebootste API-antwoorden en echte openbare video's (desktop en mobiel). Niet getest tegen Michiels echte Google-account of een echte TikTok-export; het exportformaat kan afwijken.
 
@@ -162,12 +162,19 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - **Behance**: de openbare API geeft geen nieuwe sleutels meer uit, dus moodboards alleen via de extensie in een ingelogde tab. Vooral beelden, dus een galerijweergave.
 - Nieuwe bronnen volgen hetzelfde patroon als YouTube en TikTok: `src` + `vid`, sleutel `src:id`, en een tak in `who`, `postUrl`, `ownerUrl`, `thumbUrl`, `mountEmbed` en `setupStage`.
 
+## Mobiel overzicht (8 dec 2026, keuzes van Michiel)
+- Onder 900px is de rail één kopregel: `inspo` | zoekveld | `filters` `menu` (`.m-rail`), met daaronder de collecties als veegstrook. De wall begint zo rond 160–195px in plaats van 290px.
+  - `filters` (`body.filters-open`) toont tags en kenmerken; `menu` (`body.menu-open`) toont status en sync/importeer/instellingen. Er staat er steeds één open (`toggleRailPanel`). Een stip op `menu` = status `warn`/`err`.
+- Horizontaal vegen over wall of index (`setupWallSwipe`, `.stage { touch-action: pan-y }`) = vorige/volgende collectie in de volgorde van de strook; filters blijven staan. Verticaal blijft scrollen, de klik na een veeg wordt ingeslikt, aan begin/eind van de strook alleen weerstand. `revealActiveColl` schuift de actieve collectie in de strook in beeld.
+- Kolommen op de telefoon: `#mCols` wisselt 2 → 3 → 4 (`insp.mcols`, CSS-variabele `--mcols`), los van `insp.cols` op desktop.
+- Formuliervelden en de sorteerkeuze zijn op mobiel ≥ 16px, anders zoomt iOS Safari in. Tikvlakken in kop en balk zijn ~44px hoog via padding. Instellingen zijn op mobiel schermvullend.
+
 ## Mobiele viewer (1 dec 2026)
 - Onder 900px is `#screen` een verticale feed: `setupSwipe()` in `app.js`. Verticaal vegen op `.screen-frame` = volgende/vorige post; `#sGhost` toont de buurpost (thumbnail) en schuift mee. De afstand `drag.D` is de halve hoogte van huidige plus volgende post plus 28px, zodat ze aansluiten. Doorschakelen bij 22% van D of een flick (>0,5 px/ms en >48px).
 - Na het wisselen blijft de thumbnail (`.poster`) boven een YouTube/TikTok-iframe tot `playing`, anders zie je een zwarte flits.
 - `.screen-info` is onderin een vel: dicht alleen `.s-head` (account, meta, collecties), hoogte via `--peek`. `#sSheet` of een tik op de kop opent het. Op desktop is `.s-head` `display: contents`.
 - IG-embeds krijgen op mobiel een `.m-shield`, zodat vegen werkt. Het schild blijft: een tik mag nooit naar Instagram gaan (Michiel opent Instagram via de naam). IG-video's spelen op de telefoon dus niet af; zonder extensie is er alleen de embed.
-- Op mobiel starten spelers altijd gedempt (`isMobile()` in `mountPlayer`; YouTube `mute=1`, TikTok `muted=1` in de URL), zodat autoplay mag. De geluidsknop geldt daar per video en wordt niet bewaard.
+- Op mobiel starten spelers gedempt tot je in deze sessie geluid aanzet (`mobileSound`, `rememberSound`; niet in localStorage, want na herladen is er geen tik en mag autoplay met geluid niet). Daarna houden volgende video's het geluid. Blokkeert de browser het toch, dan zet het vangnet de speler gedempt en meldt `automuted`, waarna `mobileSound` uit gaat. Getest in de pane met YouTube (8 dec 2026); TikTok gaf toen `TOO_MANY_REQUESTS`.
 - Sluiten tekent het grid alleen opnieuw als er iets is bewerkt (`state.viewEdited`, gezet in `editPost`). Tegels met een thumbnail in `thumbMem` krijgen meteen `src` en `.in`, zonder opnieuw in te faden.
 - Testen: synthetische `PointerEvent`s met `pointerType: 'touch'` op `.screen-frame`; de muis van de testbrowser telt niet als touch.
 
