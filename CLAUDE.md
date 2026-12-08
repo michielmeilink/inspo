@@ -15,11 +15,12 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
   - De sleutel is `db.tk` (32 willekeurige bytes in de database) via HKDF. Daardoor staan de thumbnails los van het wachtwoord, en hoeft er na een wachtwoordwissel niets opnieuw versleuteld te worden.
   - De bestandsnaam is een HMAC van de post-code (24 hex-tekens), zodat de repo niet verraadt welke posts het zijn.
   - Thumbnails worden geladen via `raw.githubusercontent.com` (CORS open, geen token nodig). Lukt dat niet, dan via de Contents API.
+  - Lokale cache (8 dec 2026): de versleutelde bytes gaan in de Cache API (`insp-thumbs-v1`, sleutel `/__insp-thumbs/<naam>.bin`). Ook de thumbnails die de sync maakt. Een herlaad haalt alleen nieuwe thumbnails op. Lukt ontsleutelen van een cache-item niet, dan wordt het weggegooid en opnieuw opgehaald.
 - **Opslaan**: GitHub Contents API (`PUT data.enc`) met een fine-grained token in `localStorage` (`insp.gh`). Het token heeft alleen Contents read & write op `inspo`.
   - Bij een conflict (409/422) wordt eerst samengevoegd met `mergeInto()` en daarna opnieuw geprobeerd.
   - De sync commit thumbnails en `data.enc` samen in één commit via de Git Data API (`ghCommitFiles`, batches van 40).
   - Alle schrijfacties naar GitHub lopen via `ghLocked()`, zodat ze nooit tegelijk lopen.
-- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels).
+- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `cacheSha` (blob-sha van `cache`; `ghGet` slaat de download van 2+ MB over als die gelijk is aan de sha op GitHub; alleen gezet via `setCache` en alleen als bewaren lukte), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels).
 - Alles in `localStorage` is per browser én per origin: localhost:8765 en de live site hebben elk een eigen token en cache. De database en thumbnails zelf staan in de repo en zijn op elk apparaat gelijk, inclusief `syncedAt`. Syncen kan alleen in een desktopbrowser met de extensie; op mobiel alleen kijken (en met token tags/notities opslaan).
 
 ## Datamodel (ontsleuteld)
@@ -107,6 +108,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - **Getest** met fixtures, een nagebootste extensie en een nagebootste TikTok-pagina (`tests/`), plus alleen-lezend op Michiels echte pagina (favorieten, 33 van 34 collecties, 49 van 50 covers in Food). Eerste echte run (2 dec 2026, in Opera GX): 686 TikToks met thumbnails, collecties overgenomen. Lees de collectiecontrole nog na.
 - **Speler** (`FrameMedia`): een iframe-speler die zich voordoet als `<video>` (currentTime, duration, paused, muted, playbackRate, play/pause, events). Zo werken de tijdlijn, sneltoetsen en knoppen van `mountPlayer` ongewijzigd.
   - YouTube: `youtube-nocookie.com/embed` met `enablejsapi=1&controls=0`, handdruk `{event:'listening'}` tot `onReady`, commando's als JSON-string, status uit `infoDelivery`. Getest: autoplay met geluid, j/k/l/m, snelheid, seek.
+  - Geluid (8 dec 2026): het vangnet "autoplay met geluid geblokkeerd → dempen" wacht bij TikTok 6 s (YouTube 1,5 s), want TikTok laadt na `onPlayerReady` nog even; eerst dempte het elke TikTok. Start TikTok zelf gedempt terwijl `_wantSound` aan staat, dan stuurt `_setState(1)` alsnog `unmute`.
   - TikTok: postMessage `{type, value, 'x-tiktok-player': true}`, events `onPlayerReady`, `onStateChange`, `onCurrentTime`, `onMute`, `onPlayerError`. Getest en werkt, maar pas nadat de cookiemelding in de TikTok-iframe is weggeklikt. Daarom: geen `onPlayerReady` binnen 5 s, dan klasse `native` (onze bediening weg, direct in de iframe klikken).
   - Fout (insluiten verboden, video weg): `frameBlocked` toont "open in youtube/tiktok".
   - YouTube toont bij pauze altijd zijn eigen overlay; niet te voorkomen.
@@ -132,7 +134,8 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - **Tests**: `node tests/run.mjs` (eenmalig `cd tests && npm install`). Playwright gebruikt de headless Chromium uit `~/Library/Caches/ms-playwright` (`tests/lib.mjs`). Suites:
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
-  - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd).
+  - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
+  - `cache` (thumbnail- en data.enc-cache, TikTok-geluid).
 
   De repo is publiek: gebruik in fixtures nooit echte accounts, video-id's of collecties van Michiel. `node tests/screenshot.mjs <map>` maakt screenshots van de wall.
 - **Lokaal testen**: zet in `.claude/launch.json` van de sessie een python `http.server` op poort 8765 met `-d` naar deze map.

@@ -71,10 +71,22 @@ async function ghGet() {
   const j = await r.json();
   state.sha = j.sha;
   if (j.content) return td.decode(unb64(j.content));
+  // Ongewijzigd sinds de vorige keer (zelfde blob-sha)? Dan de lokale kopie, zonder de hele database opnieuw te downloaden.
+  const cached = store.get('cacheSha', null) === j.sha ? store.get('cache', null) : null;
+  if (cached) return cached;
   // Bestanden > 1 MB: inhoud apart ophalen
   const raw = await fetch(`${ghUrl(c)}?ref=${encodeURIComponent(c.branch || 'main')}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json'), cache: 'no-store' });
   if (!raw.ok) throw new Error(`GitHub ${raw.status}`);
-  return raw.text();
+  const text = await raw.text();
+  setCache(text, j.sha);
+  return text;
+}
+// Lokale kopie van data.enc, met de blob-sha waar hij bij hoort (null = onbekend, dus niet hergebruiken).
+// localStorage zit bij ruim 2 MB tekst tegen zijn grens; mislukt het bewaren stil, dan mag de sha niet blijven staan.
+function setCache(blob, sha) {
+  store.del('cacheSha');
+  store.set('cache', blob);
+  if (sha && store.get('cache', null) === blob) store.set('cacheSha', sha);
 }
 async function ghPut(text) {
   const c = gh();
@@ -337,18 +349,19 @@ async function save() {
   try {
     state.db.updatedAt = Date.now();
     let blob = await encryptDb(state.db, state.password);
-    store.set('cache', blob);
+    setCache(blob, null);
     if (ghOk()) {
       await ghLocked(async () => {
-        try { await ghPut(blob); }
+        try { await ghPut(blob); setCache(blob, state.sha); }
         catch (e) {
           if (!e.conflict) throw e;
           // Remote is intussen gewijzigd (ander apparaat of sync): samenvoegen en opnieuw proberen
           const remote = await ghGet();
           if (remote) mergeInto(state.db, await decryptDb(remote, state.password));
           blob = await encryptDb(state.db, state.password);
-          store.set('cache', blob);
+          setCache(blob, null);
           await ghPut(blob);
+          setCache(blob, state.sha);
         }
       });
       if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
@@ -369,7 +382,7 @@ async function loadBlob() {
   try {
     if (ghOk()) blob = await ghGet();
     else {
-      const r = await fetch(DATA_FILE + '?t=' + Date.now(), { cache: 'no-store' });
+      const r = await fetch(DATA_FILE, { cache: 'no-cache' });
       if (r.ok) blob = await r.text();
     }
   } catch (e) { err = e; }
@@ -497,17 +510,45 @@ async function toJpeg(bytes, mime, maxW) {
 
 const thumbMem = new Map();      // naam -> object-URL
 const thumbPending = new Map();  // naam -> Promise
+/* Lokale cache van de thumbnails (Cache API), zodat een herlaad alleen nieuwe thumbnails ophaalt.
+ * We bewaren de versleutelde bytes, net als in de repo; ontsleutelen gebeurt pas bij het tonen.
+ * De naam is een HMAC van de post-code met db.tk, dus een andere database krijgt nooit andermans bestand. */
+const THUMB_CACHE = 'insp-thumbs-v1';
+const thumbCacheKey = (name) => new URL(`/__insp-thumbs/${name}.bin`, location.origin).href;
+let thumbCacheP = null;
+function thumbCache() {
+  if (!('caches' in self)) return Promise.resolve(null);
+  return thumbCacheP || (thumbCacheP = caches.open(THUMB_CACHE).catch(() => null));
+}
+async function thumbCacheGet(name) {
+  try { const c = await thumbCache(); const r = c && await c.match(thumbCacheKey(name)); return r ? await r.arrayBuffer() : null; } catch { return null; }
+}
+async function thumbCachePut(name, enc) {
+  try { const c = await thumbCache(); if (c) await c.put(thumbCacheKey(name), new Response(enc, { headers: { 'Content-Type': 'application/octet-stream' } })); } catch {}
+}
+async function thumbCacheDel(name) {
+  try { const c = await thumbCache(); if (c) await c.delete(thumbCacheKey(name)); } catch {}
+}
 function thumbUrl(name) {
   if (thumbMem.has(name)) return Promise.resolve(thumbMem.get(name));
   if (thumbPending.has(name)) return thumbPending.get(name);
   const job = (async () => {
     if (/^yts?:/.test(name)) { const u = await ytThumbUrl(name); thumbMem.set(name, u); return u; }
-    const c = gh() || DEFAULT_GH;
-    const branch = c.branch || 'main';
-    let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
-    if (!r.ok && ghOk()) r = await fetch(`${ghUrl(c, `thumbs/${name}.bin`)}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json') });
-    if (!r.ok) throw new Error('thumbnail ' + r.status);
-    const plain = await decThumb(await r.arrayBuffer());
+    let plain = null;
+    const local = await thumbCacheGet(name);
+    if (local) {
+      try { plain = await decThumb(local); } catch { thumbCacheDel(name); }
+    }
+    if (!plain) {
+      const c = gh() || DEFAULT_GH;
+      const branch = c.branch || 'main';
+      let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
+      if (!r.ok && ghOk()) r = await fetch(`${ghUrl(c, `thumbs/${name}.bin`)}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json') });
+      if (!r.ok) throw new Error('thumbnail ' + r.status);
+      const enc = await r.arrayBuffer();
+      plain = await decThumb(enc);
+      thumbCachePut(name, enc);
+    }
     const url = URL.createObjectURL(new Blob([plain], { type: 'image/jpeg' }));
     thumbMem.set(name, url);
     return url;
@@ -687,7 +728,7 @@ async function runSync() {
       const all = [...files, { path: DATA_FILE, b64: b64(te.encode(blob)) }];
       await ghCommitFiles(all, `Sync: ${files.length} thumbnails`);
       state.sha = all[all.length - 1].sha;
-      store.set('cache', blob);
+      setCache(blob, state.sha);
     });
     clearTimeout(saveTimer); saveTimer = null;
     refreshThumbs();
@@ -705,7 +746,9 @@ async function runSync() {
       const jpg = await toJpeg(unb64(data), mime, 420);
       const name = await thumbName(p.code);
       thumbMem.set(name, URL.createObjectURL(new Blob([jpg], { type: 'image/jpeg' })));
-      batch.push({ path: `thumbs/${name}.bin`, b64: b64(await encThumb(jpg)) });
+      const enc = await encThumb(jpg);
+      thumbCachePut(name, enc);
+      batch.push({ path: `thumbs/${name}.bin`, b64: b64(enc) });
       p.thumb = name;
       made++; failedInRow = 0;
     } catch (e) {
@@ -1568,7 +1611,7 @@ class FrameMedia extends EventTarget {
   constructor(kind, vid, host) {
     super();
     Object.assign(this, { kind, vid, host, frame: null, ready: false, played: false, want: false });
-    this._t = 0; this._at = 0; this._d = 0; this._paused = true; this._muted = false; this._rate = 1; this._loaded = 0;
+    this._t = 0; this._at = 0; this._d = 0; this._paused = true; this._muted = false; this._wantSound = true; this._rate = 1; this._loaded = 0;
     this._onMsg = (e) => this._msg(e);
     window.addEventListener('message', this._onMsg);
   }
@@ -1616,7 +1659,12 @@ class FrameMedia extends EventTarget {
     if (s === 1) {
       this._at = performance.now();
       if (this._paused) { this._paused = false; this._noCaptions(); this._fire('play'); }
-      if (!this.played) { this.played = true; this._fire('playing'); }
+      if (!this.played) {
+        this.played = true;
+        // TikTok start soms zelf gedempt, ook met muted=0: zet het geluid alsnog aan als dat de keuze was.
+        if (this._wantSound && this._muted) this._cmd('unmute');
+        this._fire('playing');
+      }
     } else if ((s === 2 || s === 0) && !this._paused) {
       this._paused = true; this._fire('pause');
     }
@@ -1637,7 +1685,8 @@ class FrameMedia extends EventTarget {
     if (this.want) {
       this._cmd('play');
       // Autoplay met geluid geblokkeerd? Dan gedempt starten, zoals bij de gewone speler.
-      setTimeout(() => { if (this._paused && this.want && !this._muted) { this.muted = true; this._cmd('play'); } }, 1500);
+      // TikTok laadt na onPlayerReady nog een tijd; te vroeg dempen zette elke TikTok op stil.
+      setTimeout(() => { if (this._paused && !this.played && this.want && !this._muted) { this.muted = true; this._cmd('play'); } }, this.kind === 'tt' ? 6000 : 1500);
     }
   }
   _msg(e) {
@@ -1676,7 +1725,7 @@ class FrameMedia extends EventTarget {
   get duration() { return this._d || NaN; }
   get paused() { return this._paused; }
   get muted() { return this._muted; }
-  set muted(v) { this._muted = !!v; this._cmd(v ? 'mute' : 'unmute'); this._fire('volumechange'); }
+  set muted(v) { this._muted = !!v; this._wantSound = !v; this._cmd(v ? 'mute' : 'unmute'); this._fire('volumechange'); }
   get playbackRate() { return this._rate; }
   set playbackRate(r) { if (this.kind !== 'yt') return; this._rate = r; this._cmd('rate', r); }
   get buffered() { const d = this._d, f = this._loaded; return { length: f && d ? 1 : 0, end: () => f * d }; }
