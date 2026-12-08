@@ -56,6 +56,26 @@ export async function run() {
       const r = await p.evaluate(() => ttReadTiles());
       ok(/zoomcover.*\.avif\?/.test(r.tiles[2].cover), 'srcset-cover: ' + r.tiles[2].cover);
     });
+    await test('ttReadTiles: kind = video of photo', async () => {
+      const p = await page(browser, FIX.favorites);
+      eq((await p.evaluate(() => ttReadTiles())).tiles.map(t => t.kind), ['video', 'video', 'photo']);
+    });
+    await test('ttReadPhoto: afbeeldingen uit de pagina-JSON (jpeg eerst), in volgorde, met maten', async () => {
+      const img = (n) => ({ imageURL: { urlList: [`https://p16.tiktokcdn-eu.com/x${n}~tplv-photomode-image.webp`, `https://p16.tiktokcdn-eu.com/x${n}~tplv-photomode-image.jpeg`] }, imageWidth: 1080, imageHeight: 1440 });
+      const data = { __DEFAULT_SCOPE__: { 'webapp.video-detail': { itemInfo: { itemStruct: { id: '1', imagePost: { images: [img(1), img(2), img(3)] } } } } } };
+      const p = await page(browser, `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(data)}</script>`);
+      const r = await p.evaluate(() => ttReadPhoto());
+      eq(r.from, 'json');
+      eq(r.images.map(i => i.url.replace(/^.*\/x(\d).*\.(\w+)$/, '$1.$2')), ['1.jpeg', '2.jpeg', '3.jpeg']);
+      eq([r.images[0].w, r.images[0].h], [1080, 1440]);
+    });
+    await test('ttReadPhoto: zonder JSON de afbeeldingen uit de slider, ontdubbeld; niets → lege lijst', async () => {
+      const p = await page(browser, `<div class="swiper-wrapper"><div class="swiper-slide"><img src="https://p16.tiktokcdn-eu.com/a.jpeg"></div><div class="swiper-slide"><img src="https://p16.tiktokcdn-eu.com/b.jpeg"></div><div class="swiper-slide swiper-slide-duplicate"><img src="https://p16.tiktokcdn-eu.com/a.jpeg"></div></div>`);
+      const r = await p.evaluate(() => ttReadPhoto());
+      eq([r.from, r.images.length], ['dom', 2]);
+      const q = await page(browser, '<p>niets</p>');
+      eq((await q.evaluate(() => ttReadPhoto())).images, []);
+    });
     await test('ttReadTiles: lazy-load-placeholder (data:-gif) geeft een lege cover', async () => {
       const p = await page(browser, `${nav('/@me')}<div data-e2e="favorites-item"><a href="https://www.tiktok.com/@a/video/7000000000000000105"><picture></picture><img alt="x" src="data:image/gif;base64,R0lGODlhAQABAIAAAA"></a></div>`);
       eq((await p.evaluate(() => ttReadTiles())).tiles[0].cover, '');

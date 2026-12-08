@@ -169,7 +169,7 @@ function mergeInto(out, remote) {
     const lp = out.posts[code];
     if (!lp) { out.posts[code] = rp; continue; }
     mergeColls(lp, rp);
-    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen']) if (!lp[k] && rp[k]) lp[k] = rp[k];
+    for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen', 'slides', 'photo', 'ttk']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
       lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.editedAt = rp.editedAt;
@@ -527,6 +527,9 @@ async function toJpeg(bytes, mime, maxW) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+const SLIDE_W = 720;   // breedte van carousel-slides
+// Carousel waarvan de slides nog niet bewaard zijn: Instagram (mt 8 of meer dan 1 onderdeel) of een TikTok-fotopost.
+const needsSlides = (p) => !p.slides && !p.gone && !p.hidden && (p.src === 'tt' ? !!(p.photo && p.owner) : !p.src && (p.mt === 8 || p.n > 1));
 const thumbMem = new Map();      // naam -> object-URL
 const thumbPending = new Map();  // naam -> Promise
 /* Lokale cache van de thumbnails (Cache API), zodat een herlaad alleen nieuwe thumbnails ophaalt.
@@ -715,6 +718,8 @@ function updateSyncUi() {
       + (!ttSupported() ? 'Herlaad de extensie (versie 1.3.0) om ook TikTok te syncen. '
         : state.db.ttSyncedAt ? `Laatste TikTok-sync: ${fmtDate(state.db.ttSyncedAt, true)}. ` : 'TikTok is nog niet gesynct. ')
       + (miss ? `${miss} posts hebben nog geen thumbnail.` : 'Alle posts hebben een thumbnail.')
+      + (() => { const c = Object.values(state.db.posts).filter(needsSlides).length; return c ? ` ${c} carousels wachten nog op hun slides (40 per sync).` : ''; })()
+      + (ttSupported() && !verGte(ext.version, '1.4.0') ? ' Herlaad de extensie (versie 1.4.0) voor TikTok-carousels.' : '')
       + (sync.lastError ? ` Laatste fout: ${sync.lastError}` : '');
   }
 }
@@ -734,6 +739,7 @@ async function runSync() {
   updateSyncUi();
   const db = state.db;
   if (!db.syncStartedAt) db.syncStartedAt = Date.now();
+  sync.ttPhotoNote = '';
   const incremental = !!db.syncedAt;
   const ttIncremental = !!db.ttSyncedAt;   // nu vastleggen: een flush kan ttSyncedAt via mergeInto terugzetten
   const start = Date.now();
@@ -765,23 +771,42 @@ async function runSync() {
     added++;
     return true;
   };
-  const makeThumb = async (p, url) => {
+  // Eén afbeelding ophalen, verkleinen, versleutelen en klaarzetten voor de volgende commit. true = gelukt.
+  const makeImage = async (name, url, maxW) => {
     try {
       const { b64: data, mime } = await extCall('bytes', { url });
-      const jpg = await toJpeg(unb64(data), mime, 420);
-      const name = await thumbName(p.code);
+      const jpg = await toJpeg(unb64(data), mime, maxW);
       thumbMem.set(name, URL.createObjectURL(new Blob([jpg], { type: 'image/jpeg' })));
       const enc = await encThumb(jpg);
       thumbCachePut(name, enc);
       batch.push({ path: `thumbs/${name}.bin`, b64: b64(enc) });
-      p.thumb = name;
       made++; failedInRow = 0;
     } catch (e) {
       // Eén mislukte download slaan we over; blijft het misgaan, dan stoppen we met een duidelijke fout.
       if (++failedInRow >= 6) throw Object.assign(new Error(`thumbnails downloaden lukt niet (${e.message})`), { code: e.code || 'thumb' });
-      return;
+      return false;
     }
     if (batch.length >= 40) await flush();
+    return true;
+  };
+  const makeThumb = async (p, url) => {
+    const name = await thumbName(p.code);
+    if (await makeImage(name, url, 420)) p.thumb = name;
+  };
+  // Carousel: elke slide als eigen afbeelding (720 px, scherp genoeg voor een telefoonscherm). Pas als alle slides
+  // gelukt zijn, krijgt de post p.slides; anders probeert de volgende sync het opnieuw (zelfde bestandsnamen).
+  const makeSlides = async (p, list) => {
+    const slides = [];
+    for (let k = 0; k < list.length; k++) {
+      if (sync.stop) return false;
+      const name = await thumbName(p.code + '#' + k);
+      if (!(await makeImage(name, list[k].url, SLIDE_W))) return false;
+      slides.push({ t: name, w: list[k].w || 0, h: list[k].h || 0, ...(list[k].video ? { v: 1 } : {}) });
+      await pause(60);
+    }
+    if (slides.length < 2) return false;
+    p.slides = slides; p.n = slides.length;
+    return true;
   };
   // Eén pagina verwerken: posts bijwerken en meteen thumbnails maken. Geeft terug hoeveel er te doen was.
   const handle = async (items, collection) => {
@@ -888,17 +913,34 @@ async function runSync() {
         throw e;
       }
     }
+    // Carousels: alle slides bewaren, zodat bladeren ook op mobiel en zonder extensie werkt. Hooguit 40 per sync.
+    const carousels = sync.stop ? [] : Object.values(db.posts).filter(needsSlides).slice(0, 40);
+    let ci = 0;
+    for (const p of carousels) {
+      if (sync.stop) break;
+      progress(ci++ / carousels.length, `carousel ${ci} van ${carousels.length}`);
+      await politePause();
+      try {
+        const m = (await extCall('media', { code: p.code })).media;
+        applyMeta(p, m);
+        await makeSlides(p, (m.items || []).map(it => ({ url: it.image || it.thumb, w: it.w, h: it.h, video: !!it.video })).filter(x => x.url));
+      } catch (e) {
+        if (e.code === 'gone') { p.gone = true; continue; }
+        if (e.code === 'http') continue;
+        throw e;
+      }
+    }
    } catch (e) {
     // 'gone' hoort bij één losse post (die vangen de collecties en de losse posts zelf af). Komt hij hier, dan gaf
     // Instagram de saved-feed of de collectielijst niet terug: in de praktijk niet (goed) ingelogd in deze browser.
     igError = e.code === 'gone'
-      ? Object.assign(new Error('Instagram gaf je opgeslagen posts of collecties niet terug. Herlaad de inspo-extensie (versie 1.3.2) en controleer of je in deze browser bent ingelogd op instagram.com.'), { code: 'login' })
+      ? Object.assign(new Error('Instagram gaf je opgeslagen posts of collecties niet terug. Herlaad de inspo-extensie (versie 1.4.0) en controleer of je in deze browser bent ingelogd op instagram.com.'), { code: 'login' })
       : e;
    }
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
     if (!sync.stop && ttSupported()) {
       try {
-        const r = await syncTikTok({ makeThumb, check, incremental: ttIncremental });
+        const r = await syncTikTok({ makeThumb, makeSlides, check, incremental: ttIncremental });
         added += r.added;
       } catch (e) {
         ttNote = 'tiktok: ' + e.message;
@@ -918,7 +960,8 @@ async function runSync() {
     toast(sync.stop
       ? `Sync gestopt na ${made} thumbnails. De volgende sync gaat verder.`
       : `Sync klaar: ${added} nieuwe posts, ${made} thumbnails${left ? `, ${left} posts nog zonder` : ''}.`
-        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : '') + (ttNote ? ' ' + ttNote : ''), skipped.length || ttNote ? 9000 : 3800);
+        + (skipped.length ? ` Overgeslagen collectie${skipped.length > 1 ? 's' : ''}: ${skipped.join(', ')}.` : '') + (ttNote ? ' ' + ttNote : '')
+        + (sync.ttPhotoNote ? ` (${sync.ttPhotoNote}.)` : ''), skipped.length || ttNote || sync.ttPhotoNote ? 9000 : 3800);
   } catch (e) {
     sync.lastError = e.message;
     try { await flush(); } catch (e2) { sync.lastError += ` (opslaan mislukte ook: ${e2.message})`; }
@@ -962,6 +1005,12 @@ function setupStage(p) {
     if (!cached) thumbUrl(p.thumb).then(u => { img.src = u; img.classList.add('in'); }).catch(() => img.remove());
   }
   const token = ++stageToken;
+  // Bewaarde carousel-slides: TikTok-fotoposts altijd, Instagram zonder extensie (met extensie de live media,
+  // dan spelen video-slides echt af).
+  if (p.slides && p.slides.length > 1 && (p.src === 'tt' || !ext.ready)) {
+    mountPlayer(crop, p, { items: p.slides.map(s => ({ tname: s.t, w: s.w, h: s.h, still: !!s.v })) }, 0);
+    return;
+  }
   if (p.src === 'yt' || p.src === 'tt') {
     mountPlayer(crop, p, { items: [{ frame: p.src, vid: p.vid, video: 'frame', w: p.w, h: p.h, dur: p.dur }] }, 0);
     return;
@@ -1025,9 +1074,10 @@ function mountPlayer(crop, p, m, idx) {
     return true;
   };
   const slide = (d) => go(idx + d);
-  for (const k of [idx + 1, idx - 1]) {
+  for (const k of [idx + 1, idx - 1, idx + 2]) {
     const nb = m.items[k];
-    if (nb && !nb.video && nb.image) { const pre = new Image(); pre.referrerPolicy = 'no-referrer'; pre.src = nb.image; }
+    if (nb && nb.tname) thumbUrl(nb.tname).catch(() => {});
+    else if (nb && !nb.video && nb.image) { const pre = new Image(); pre.referrerPolicy = 'no-referrer'; pre.src = nb.image; }
   }
   wrap.addEventListener('click', (e) => {
     const dot = e.target.closest('[data-k]');
@@ -1050,7 +1100,13 @@ function mountPlayer(crop, p, m, idx) {
     const img = wrap.querySelector('img');
     img.referrerPolicy = 'no-referrer';
     img.addEventListener('load', () => crop.querySelector('.poster')?.remove(), { once: true });
-    img.src = it.image || it.thumb;
+    if (it.tname) {
+      // Bewaarde slide (versleuteld in de repo of uit de lokale cache).
+      const u = thumbMem.get(it.tname);
+      if (u) img.src = u;
+      else thumbUrl(it.tname).then((x) => { if (player && player.wrap === wrap) img.src = x; }).catch(() => {});
+      if (it.still) wrap.insertAdjacentHTML('beforeend', `<a class="vp-still" href="${esc(postUrl(p))}" target="_blank" rel="noopener">video, speel af in ${SRC_NAME[srcOf(p)]}</a>`);
+    } else img.src = it.image || it.thumb;
     player = { wrap, slide, go };
     return;
   }
@@ -2000,7 +2056,7 @@ function verGte(v, min) {
 }
 const ttSupported = () => ext.ready && verGte(ext.version, '1.3.0');
 
-async function syncTikTok({ makeThumb, check, incremental }) {
+async function syncTikTok({ makeThumb, makeSlides, check, incremental }) {
   const db = state.db;
   const start = Date.now();
   let order = 0, added = 0, done = 0;
@@ -2013,13 +2069,18 @@ async function syncTikTok({ makeThumb, check, incremental }) {
     if (!p) {
       addPost(db, { code, type: 'tiktok', owner: t.owner, caption: t.caption, savedAt: start - (order++) * 1000 });
       p = db.posts[code];
-      Object.assign(p, { src: 'tt', vid: t.vid, w: 9, h: 16, url: `https://www.tiktok.com/@${t.owner}/video/${t.vid}` });
+      Object.assign(p, { src: 'tt', vid: t.vid, w: 9, h: 16, url: `https://www.tiktok.com/@${t.owner}/${t.kind === 'photo' ? 'photo' : 'video'}/${t.vid}` });
       added++;
     } else {
       if (!p.owner && t.owner) p.owner = t.owner;
       if (!p.caption && t.caption) p.caption = t.caption;
     }
     p.ttSeen = 1;   // gezien op TikTok (export-posts die geen favoriet meer zijn, krijgen dit niet)
+    if (t.kind === 'photo' && !p.photo) {
+      p.photo = 1;
+      if (t.owner) p.url = `https://www.tiktok.com/@${t.owner}/photo/${t.vid}`;
+    }
+    if (t.kind) p.ttk = 1;   // soort (video/foto) bekend
     if (collection) setColl(p, collection, true);
     if (!p.thumb && !p.hidden && t.cover) { await makeThumb(p, t.cover); await pause(60); }
     if (++done % 10 === 0) progress(-1, `tiktok, ${done} posts`);
@@ -2029,11 +2090,14 @@ async function syncTikTok({ makeThumb, check, incremental }) {
   // Favorieten: incrementeel stopt de extensie na 12 bekende op rij. Mist er nog een thumbnail bij een post die
   // we op TikTok zagen, dan lopen we de favorieten helemaal door, want die post kan diep in de lijst staan.
   progress(-1, 'tiktok-favorieten');
-  const missing = ttPosts().some(p => p.ttSeen && !p.thumb && !p.hidden && !p.gone);
+  // Ook helemaal doorlopen zolang van eerder gesyncte posts niet bekend is of het een fotopost is (extensie < 1.4.0).
+  const missing = ttPosts().some(p => p.ttSeen && ((!p.thumb && !p.hidden && !p.gone) || !p.ttk));
   const known = incremental && !missing ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
   const fav = await extCall('ttList', { url: profile + '?tab=favorites', known }, TT_LONG);
   const favOk = fav.complete || fav.reason === 'known';
   for (const t of fav.tiles) { if (sync.stop) return { added }; await take(t, null); }
+  // Favorieten helemaal gelezen: wat niet langs kwam is geen favoriet meer; niet elke sync opnieuw alles doorlopen.
+  if (fav.complete) for (const p of ttPosts()) if (p.ttSeen && !p.ttk) p.ttk = 1;
 
   // Collecties, gegroepeerd op naam.
   const byName = new Map();
@@ -2082,6 +2146,22 @@ async function syncTikTok({ makeThumb, check, incremental }) {
   }
   if (check) check.colls.push(...rows);
   if (sync.stop) return { added };
+  // Fotoposts (carousels): de afbeeldingen van hun eigen pagina, hooguit 30 per sync.
+  let photoFail = 0;
+  const photos = ttPosts().filter(needsSlides).slice(0, 30);
+  for (const p of photos) {
+    if (sync.stop) break;
+    await politePause();
+    progress(-1, `tiktok-fotopost ${p.owner || p.vid}`);
+    try {
+      const r = await extCall('ttPhotos', { url: `https://www.tiktok.com/@${p.owner}/photo/${p.vid}` }, TT_LONG);
+      if (!(await makeSlides(p, r.images || []))) photoFail++;
+    } catch (e) {
+      if (e.code === 'closed' || e.code === 'login') throw e;
+      photoFail++;
+    }
+  }
+  if (photoFail) sync.ttPhotoNote = `${photoFail} tiktok-fotoposts zonder slides`;
   // Niet tot het einde van de favorieten gekomen: niet als klaar markeren, dan loopt de volgende sync alles door.
   if (!favOk) throw new Error(`favorieten niet helemaal gelezen (${fav.tiles.length} gezien); de volgende sync probeert het opnieuw.`);
   db.ttSyncedAt = Date.now();
@@ -2157,7 +2237,7 @@ function tileHtml(p, i) {
   return `<button class="tile" data-i="${i}" aria-label="${esc(name)}">
     ${cropHtml(p)}
     ${p.note ? '<i class="mark-note" title="heeft notitie"></i>' : ''}
-    ${p.mt === 8 || p.n > 1 ? `<span class="multi" title="carousel${p.n ? ' met ' + p.n + ' onderdelen' : ''}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4.5" width="10" height="10" rx="1"/><path d="M4.5 1.5h10v10"/></svg>${p.n || ''}</span>` : ''}
+    ${p.mt === 8 || p.n > 1 || p.photo ? `<span class="multi" title="carousel${p.n ? ' met ' + p.n + ' onderdelen' : ''}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4.5" width="10" height="10" rx="1"/><path d="M4.5 1.5h10v10"/></svg>${p.n || ''}</span>` : ''}
     ${p.src === 'yt' && p.w > p.h && !p.gone ? '<span class="land" title="liggende video">16:9</span>' : ''}
     <figcaption><b>${esc(name)}</b><span>${esc(firstLine(p.caption) || p.tags.map(t => '#' + t).join(' '))}</span></figcaption>
   </button>`;

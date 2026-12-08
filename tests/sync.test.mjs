@@ -246,6 +246,51 @@ export async function run() {
       ok(d.c222.includes('Food'), '222 blijft');
       ok(d.ig.includes('Food'), 'Instagram-post in dezelfde collectie blijft');
     });
+    await test('carousels: Instagram- en TikTok-slides bewaard; viewer bladert met pijl omlaag en vegen', async () => {
+      const { page, errors, commits } = await boot(browser, base, { version: '1.4.0' });
+      await page.evaluate(() => {
+        const car = { ...S.ig('CAR1'), mt: 8, items: [1, 2, 3].map(k => ({ w: 1080, h: 1350, image: 'https://x.cdninstagram.com/car' + k + '.jpg', video: k === 2 ? 'https://x/v.mp4' : null })) };
+        window.__mock.savedPage = async () => ({ items: [S.ig('IG1'), car], next: null });
+        window.__mock.media = async ({ code }) => code === 'CAR1' ? { media: car } : { media: S.ig(code) };
+        const before = window.__mock.ttList;
+        window.__mock.ttList = async (a) => /tab=favorites/.test(a.url) ? { tiles: [S.tt('222'), S.tt('333'), { ...S.tt('444'), kind: 'photo' }], complete: true, reason: 'end' } : before(a);
+        window.__mock.ttPhotos = async ({ url }) => { window.__photoUrl = url; return { images: [1, 2].map(k => ({ url: 'https://p16.tiktokcdn-eu.com/p' + k + '.jpeg', w: 1080, h: 1920 })), from: 'json' }; };
+      });
+      eq((await syncNow(page)).err, '');
+      const d = await page.evaluate(() => ({ car: state.db.posts.CAR1, tt: state.db.posts['tt:444'], url: window.__photoUrl }));
+      eq(d.car.slides.length, 3, 'IG-slides');
+      eq(d.car.slides.map(s => !!s.v), [false, true, false], 'video-slide gemarkeerd');
+      eq([d.tt.photo, d.tt.slides.length, d.tt.n], [1, 2, 2], 'TikTok-fotopost');
+      eq(d.url, 'https://www.tiktok.com/@acc444/photo/444');
+      ok(commits.filter(c => c.startsWith('thumbs/')).length >= 5 + 3, 'slides gecommit: ' + commits.length);
+      // Tweede sync: niets opnieuw.
+      await page.evaluate(() => { window.__calls = []; });
+      await syncNow(page);
+      eq(await page.evaluate(() => window.__calls.filter(c => c[0] === 'ttPhotos').length), 0, 'geen tweede keer ttPhotos');
+      // Viewer: TikTok-fotopost opent als eigen carousel.
+      await page.setViewportSize({ width: 375, height: 812 });
+      const v = await page.evaluate(async () => {
+        setView('all'); state.sort = 'new'; render();
+        const i = state.list.findIndex(p => p.code === 'tt:444');
+        openPost(i);
+        await new Promise(r => setTimeout(r, 400));
+        const count = () => document.querySelector('.vp-count')?.textContent;
+        const out = [count(), !!document.querySelector('#sCrop img.full')?.src];
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        await new Promise(r => setTimeout(r, 300));
+        out.push(count());
+        const w = document.querySelector('.vp');
+        const o = { pointerId: 3, pointerType: 'touch', isPrimary: true, bubbles: true, clientX: 300, clientY: 400 };
+        w.dispatchEvent(new PointerEvent('pointerdown', o));
+        w.dispatchEvent(new PointerEvent('pointerup', { ...o, clientX: 150 }));
+        await new Promise(r => setTimeout(r, 300));
+        out.push(count(), document.querySelector('#sMPos').textContent);
+        return out;
+      });
+      eq(v[0], '1/2'); ok(v[1], 'slide-afbeelding geladen'); eq(v[2], '2/2', 'pijl omlaag');
+      eq(v[3], '2/2', 'laatste slide: vegen blijft');
+      eq(errors, []);
+    });
     await test('twee TikTok-collecties met dezelfde naam tellen samen', async () => {
       const { page } = await boot(browser, base);
       await page.evaluate(() => {

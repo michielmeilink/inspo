@@ -30,7 +30,8 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
          audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, cv /* versie kleuranalyse */,
          ai /* {f: soort, t: techniek, m: sfeer, l: licht, s: onderwerp} */, aiv /* versie AI-labels */,
-         src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */ }
+         src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */,
+         slides /* [{t: naam in thumbs/, w, h, v?: video}] carousel-slides */, photo /* TikTok-fotopost */, ttk /* soort (video/foto) bekend */ }
 ```
 `editedAt` bepaalt bij het samenvoegen wiens tags, notitie of `hidden` wint. Collecties: per naam wint de kant met de nieuwste `cm[naam]` (ook een verwijdering); zonder `cm` aan beide kanten worden ze samengevoegd (`mergeColls`). De sync wijzigt lidmaatschap alleen via `setColl`. De rest wordt aangevuld of samengevoegd.
 
@@ -161,6 +162,12 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - **Vimeo**: een API voor likes en *Watch later*, met een bestuurbare speler.
 - **Behance**: de openbare API geeft geen nieuwe sleutels meer uit, dus moodboards alleen via de extensie in een ingelogde tab. Vooral beelden, dus een galerijweergave.
 - Nieuwe bronnen volgen hetzelfde patroon als YouTube en TikTok: `src` + `vid`, sleutel `src:id`, en een tak in `who`, `postUrl`, `ownerUrl`, `thumbUrl`, `mountEmbed` en `setupStage`.
+
+## Carousels (8 dec 2026, keuze van Michiel: eigen viewer)
+- De sync bewaart elke slide als versleutelde afbeelding van 720 px (`SLIDE_W`) in `thumbs/`, naam `thumbName(code + '#' + k)`; daarna `p.slides` en `p.n`. Pas als alle slides gelukt zijn, krijgt een post `slides` (`makeSlides`); anders opnieuw bij de volgende sync. `needsSlides(p)` bepaalt wat nog moet; instellingen tonen hoeveel er wachten.
+  - Instagram: fase na de losse posts in `runSync`, via `media` (items: `image`/`thumb`, `video` → `v: 1`), hooguit 40 per sync.
+  - TikTok: `ttReadTiles` geeft `kind` (`video`/`photo`) → `p.photo`, `p.url` met `/photo/`. Daarna `ttPhotos({url})` (extensie 1.4.0) leest de fotopagina in het TikTok-venster met `ttReadPhoto`: eerst de pagina-JSON (`imagePost.images[].imageURL.urlList`, jpeg eerst), anders `<img>` in `.swiper-slide`. **Niet getest tegen een echte fotopagina**; mislukt het, dan meldt de toast "N tiktok-fotoposts zonder slides". Hooguit 30 per sync. Zolang van eerder gesyncte posts `ttk` ontbreekt, lopen de favorieten één keer helemaal door.
+- Viewer (`setupStage`): TikTok-fotoposts altijd uit `slides` (zonder muziek), Instagram uit `slides` alleen zonder extensie (mobiel); met extensie blijft de live `media`, zodat video-slides afspelen. Een video-slide uit `slides` is een still met de link "video, speel af in instagram" (`.vp-still`). Bladeren: ↑↓, 1–9, stippen, klikvlakken, horizontaal vegen (mountPlayer).
 
 ## Mobiel overzicht (8 dec 2026, keuzes van Michiel)
 - Onder 900px is de rail één kopregel: `inspo` | zoekveld | `filters` `menu` (`.m-rail`), met daaronder de collecties als veegstrook. De wall begint zo rond 160–195px in plaats van 290px.

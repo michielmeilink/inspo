@@ -21,9 +21,9 @@ function ttReadTiles() {
   const seen = new Set(), tiles = [];
   for (const el of document.querySelectorAll('[data-e2e="favorites-item"], [data-e2e="collection-item"]')) {
     const a = el.querySelector('a[href*="/video/"], a[href*="/photo/"]');
-    const m = a && a.href.match(/\/@([^/?#]+)\/(?:video|photo)\/(\d+)/);
-    if (!m || seen.has(m[2])) continue;
-    seen.add(m[2]);
+    const m = a && a.href.match(/\/@([^/?#]+)\/(video|photo)\/(\d+)/);
+    if (!m || seen.has(m[3])) continue;
+    seen.add(m[3]);
     const img = el.querySelector('img');
     const src = img && img.getAttribute('src');
     const source = el.querySelector('picture source[srcset]');
@@ -36,7 +36,8 @@ function ttReadTiles() {
     const desc = el.querySelector('[data-e2e="collection-item-desc"]');
     const caption = ((desc && desc.textContent) || (img && img.alt) || '')
       .replace(/\s+(gemaakt door|created by|erstellt von)\s[\s\S]*$/i, '').trim();
-    tiles.push({ vid: m[2], owner: decodeURIComponent(m[1]), caption, cover });
+    // kind: 'photo' = fotopost (carousel), anders een video.
+    tiles.push({ vid: m[3], owner: decodeURIComponent(m[1]), caption, cover, kind: m[2] });
   }
   return { login, tiles };
 }
@@ -72,6 +73,56 @@ function ttClick(selector) {
   el.focus();
   el.click();
   return true;
+}
+
+/**
+ * De afbeeldingen van een fotopost (carousel) op zijn eigen pagina, in volgorde: [{url, w, h}].
+ * 1) De JSON die TikTok zelf in de pagina zet (__UNIVERSAL_DATA_FOR_REHYDRATION__ of SIGI_STATE): zoek een
+ *    imagePost met images, per afbeelding de eerste https-URL (jpeg eerst).
+ * 2) Anders de <img>'s in de slider. Niet tegen een echte fotopagina getest (8 dec 2026); levert dit niets op,
+ *    dan meldt de sync dat en blijft de post een gewone TikTok.
+ */
+function ttReadPhoto() {
+  const https = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : '');
+  const pickUrl = (list) => {
+    const l = (list || []).map(https).filter(Boolean);
+    return l.find(u => /jpe?g/i.test(u)) || l[0] || '';
+  };
+  const fromJson = () => {
+    for (const id of ['__UNIVERSAL_DATA_FOR_REHYDRATION__', 'SIGI_STATE', '__NEXT_DATA__']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      let data; try { data = JSON.parse(el.textContent); } catch { continue; }
+      // Breedte-eerst zoeken naar een object met imagePost.images (diepte begrensd).
+      const queue = [[data, 0]];
+      while (queue.length) {
+        const [o, d] = queue.shift();
+        if (!o || typeof o !== 'object' || d > 12) continue;
+        const ip = o.imagePost;
+        if (ip && Array.isArray(ip.images) && ip.images.length) {
+          const out = ip.images.map((im) => ({
+            url: pickUrl((im.imageURL && im.imageURL.urlList) || (im.displayImage && im.displayImage.urlList) || im.urlList),
+            w: im.imageWidth || 0, h: im.imageHeight || 0,
+          })).filter(x => x.url);
+          if (out.length) return out;
+        }
+        for (const v of Object.values(o)) if (v && typeof v === 'object') queue.push([v, d + 1]);
+      }
+    }
+    return [];
+  };
+  const fromDom = () => {
+    const seen = new Set(), out = [];
+    for (const img of document.querySelectorAll('[class*="swiper-slide"] img, [data-e2e*="photo"] img')) {
+      const u = https(img.currentSrc) || https(img.getAttribute('src'));
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      out.push({ url: u, w: img.naturalWidth || 0, h: img.naturalHeight || 0 });
+    }
+    return out;
+  };
+  const json = fromJson();
+  return json.length ? { images: json, from: 'json' } : { images: fromDom(), from: 'dom' };
 }
 
 /** Staat er een knop "Inloggen"? Dan ben je in deze browser niet ingelogd op TikTok. */

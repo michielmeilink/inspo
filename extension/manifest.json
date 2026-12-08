@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "inspo sync",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "Haalt je opgeslagen Instagram-posts, TikTok-favorieten, thumbnails en video's op voor inspo.michielmeilink.com.",
   "permissions": ["scripting", "tabs"],
   "host_permissions": [

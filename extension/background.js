@@ -306,6 +306,15 @@ const handlers = {
 
   async ttList(args) { return ttCollect(args || {}); },
 
+  // Afbeeldingen van één fotopost (carousel): de pagina openen in het TikTok-venster en lezen wat er staat.
+  async ttPhotos({ url }) {
+    if (!/^https:\/\/www\.tiktok\.com\/@[^/]+\/photo\/\d+/.test(url || '')) throw fail('Geen TikTok-fotopost', 'http');
+    await ttGo(url);
+    const r = await ttWait(async () => { const x = await ttRun(ttReadPhoto); return x.images.length ? x : null; }, 15000);
+    if (!r && await ttRun(ttLoggedOut)) throw ttLoginError();
+    return r || { images: [], from: 'none' };
+  },
+
   async ttClose() {
     ttClosed = false;
     if (ttWin) { const w = ttWin; ttWin = null; try { await chrome.windows.remove(w.windowId); } catch {} }
