@@ -156,14 +156,31 @@ export async function run() {
       const html = await page.evaluate(() => collCheckHtml(state.db.collCheck));
       ok(!/Instagram meldt/.test(html), 'geen afwijking voor Instagram: ' + html);
     });
-    await test('incrementeel: TikTok-collectie met juist aantal wordt niet opnieuw doorlopen; favorieten krijgen known', async () => {
+    await test('incrementeel: TikTok-collectie met juist aantal leest alleen de bovenkant (known); favorieten krijgen known', async () => {
       const { page } = await boot(browser, base);
       await syncNow(page);
       await page.evaluate(() => { window.__calls = []; });
       await syncNow(page);
       const calls = await db(page, () => window.__calls.filter(c => c[0] === 'ttList').map(c => c[1]));
-      eq(calls.length, 1, 'alleen favorieten: ' + JSON.stringify(calls.map(c => c.url)));
+      eq(calls.length, 3, 'favorieten + 2 collecties: ' + JSON.stringify(calls.map(c => c.url)));
       eq([...calls[0].known].sort(), ['111', '222', '333']);
+      const food = calls.find(c => /Food-71/.test(c.url));
+      eq([...food.known].sort(), ['222', '333'], 'Food known');
+    });
+    await test('incrementeel: video eruit en andere erin (aantal gelijk) → nieuwe video toch gekoppeld', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        // Op TikTok: 333 uit Food, 444 (al favoriet, eerder gesynct) erin. Aantal blijft 2.
+        state.db.posts['tt:333'].collections = state.db.posts['tt:333'].collections.filter(c => c !== 'Food');
+        const before = window.__mock.ttList;
+        window.__mock.ttList = async (a) => /Food-71/.test(a.url)
+          ? { tiles: [S.tt('444'), S.tt('222')], complete: !a.known, reason: a.known ? 'known' : 'end' } : before(a);
+      });
+      // 444 bestaat al lokaal (bijv. als favoriet) maar zit nog niet in Food; lokaal staat 333 er nog in (aantal 2 = 2).
+      await page.evaluate(() => { state.db.posts['tt:333'].collections.push('Food'); addPost(state.db, { code: 'tt:444', type: 'tiktok', owner: 'acc444', caption: '', savedAt: 1 }); Object.assign(state.db.posts['tt:444'], { src: 'tt', vid: '444', thumb: 'x' }); });
+      await syncNow(page);
+      ok(await db(page, () => state.db.posts['tt:444'].collections.includes('Food')), '444 in Food');
     });
     await test('twee TikTok-collecties met dezelfde naam tellen samen', async () => {
       const { page } = await boot(browser, base);
@@ -179,7 +196,8 @@ export async function run() {
       eq([row[0].ig, row[0].local, row[0].extra], [2, 2, []]);
       await page.evaluate(() => { window.__calls = []; });
       await syncNow(page);
-      eq(await db(page, () => window.__calls.filter(c => c[0] === 'ttList').length), 1, 'tweede sync: geen collectie-walk');
+      const second = await db(page, () => window.__calls.filter(c => c[0] === 'ttList').map(c => c[1]));
+      ok(second.filter(c => /Colombia/.test(c.url)).every(c => c.known), 'tweede sync: Colombia alleen met known');
     });
     await test('niet ingelogd op TikTok: fout met "tiktok:", Instagram-resultaat bewaard', async () => {
       const { page } = await boot(browser, base);

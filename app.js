@@ -2003,17 +2003,18 @@ async function syncTikTok({ makeThumb, check, incremental }) {
     if (sync.stop) break;
     if (!db.collections.includes(g.name)) db.collections.push(g.name);
     const mine = () => ttPosts().filter(p => p.collections.includes(g.name));
-    if (incremental && g.count && mine().length === g.count && mine().every(p => p.thumb || p.hidden)) {
-      rows.push({ name: g.name, src: 'tt', ig: g.count, local: g.count });
-      continue;
-    }
+    // Aantal klopt al: alleen de bovenkant lezen (nieuwste eerst) tot 12 bekende op rij. Niet helemaal overslaan:
+    // een video eruit en een andere erin houdt het aantal gelijk, en dan miste de nieuwe (Food, 8 dec 2026).
+    const quick = incremental && g.count && mine().length === g.count && mine().every(p => p.thumb || p.hidden);
+    const known = quick ? mine().map(p => p.vid) : null;
     const seen = new Set();
     let complete = true;
     for (const c of g.list) {
       if (sync.stop) break;
       await politePause();
       progress(-1, `tiktok-collectie ${g.name}`);
-      const r = await extCall('ttList', { url: c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}` }, TT_LONG);
+      const url = c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}`;
+      const r = await extCall('ttList', known ? { url, known } : { url }, TT_LONG);
       complete = complete && r.complete;
       for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
     }
