@@ -181,6 +181,70 @@ export async function run() {
       await page.evaluate(() => { state.db.posts['tt:333'].collections.push('Food'); addPost(state.db, { code: 'tt:444', type: 'tiktok', owner: 'acc444', caption: '', savedAt: 1 }); Object.assign(state.db.posts['tt:444'], { src: 'tt', vid: '444', thumb: 'x' }); });
       await syncNow(page);
       ok(await db(page, () => state.db.posts['tt:444'].collections.includes('Food')), '444 in Food');
+      ok(await db(page, () => !state.db.posts['tt:333'].collections.includes('Food')), '333 uit Food (volledig gelezen na afwijkend aantal)');
+    });
+    await test('verwijderd uit IG-collectie: post gaat eruit, blijft eruit na samenvoegen, staat in controle', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { window.__mock.collectionPage = async () => ({ items: [S.ig('IG1'), S.ig('IG2')], next: null }); });
+      await syncNow(page);
+      ok(await db(page, () => state.db.posts.IG2.collections.includes('Food')), 'IG2 eerst in Food');
+      const remoteOld = await db(page, () => JSON.parse(JSON.stringify(state.db)));   // oudere versie, bijv. op GitHub
+      await page.evaluate(() => { window.__mock.collectionPage = async () => ({ items: [S.ig('IG1')], next: null }); });
+      eq((await syncNow(page)).err, '');
+      const d = await page.evaluate((remote) => {
+        const before = state.db.posts.IG2.collections.slice();
+        delete remote.posts.IG2.cm;                       // oude data zonder tijdstempel
+        mergeInto(state.db, remote);
+        const row = state.db.collCheck.colls.find(r => !r.src && r.name === 'Food');
+        return { before, after: state.db.posts.IG2.collections, ig1: state.db.posts.IG1.collections, row, html: collCheckHtml(state.db.collCheck) };
+      }, remoteOld);
+      ok(!d.before.includes('Food'), 'IG2 uit Food na sync');
+      ok(!d.after.includes('Food'), 'IG2 blijft uit Food na samenvoegen');
+      ok(d.ig1.includes('Food'), 'IG1 blijft in Food');
+      eq(d.row.removed, ['IG2']);
+      ok(/Uit deze collectie gehaald/.test(d.html), 'melding in controle');
+    });
+    await test('samenvoegen: later opnieuw toegevoegd wint van oudere verwijdering', async () => {
+      const { page } = await boot(browser, base);
+      const r = await page.evaluate(() => {
+        const a = { code: 'X', collections: [], cm: { Food: 100 }, tags: [] };
+        const b = { code: 'X', collections: ['Food'], cm: { Food: 200 }, tags: [] };
+        mergeColls(a, b);
+        const c = { code: 'X', collections: ['Food'], cm: { Food: 300 }, tags: [] };
+        const d = { code: 'X', collections: [], cm: { Food: 200 }, tags: [] };
+        mergeColls(c, d);
+        const e = { code: 'X', collections: ['A'], tags: [] }, f = { code: 'X', collections: ['B'], tags: [] };
+        mergeColls(e, f);
+        return [a.collections, c.collections, e.collections, a.cm.Food];
+      });
+      eq(r, [['Food'], ['Food'], ['A', 'B'], 200]);
+    });
+    await test('veiligheidsgrens: meer dan de helft weg → niets weghalen, wel melden', async () => {
+      const { page } = await boot(browser, base);
+      await page.evaluate(() => { window.__mock.collectionPage = async () => ({ items: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'].map(S.ig), next: null }); });
+      await syncNow(page);
+      await page.evaluate(() => { window.__mock.collectionPage = async () => ({ items: [S.ig('A1')], next: null }); });
+      await syncNow(page);
+      const d = await db(page, () => ({ n: Object.values(state.db.posts).filter(p => !p.src && p.collections.includes('Food')).length, row: state.db.collCheck.colls.find(r => !r.src && r.name === 'Food') }));
+      // Eerste sync haalde IG1 al uit Food (1 van 7); nu zouden er 5 van 6 weg moeten: te veel, dus niets.
+      eq(d.n, 6, 'A1..A6 blijven');
+      eq(d.row.extra.length, 5);
+    });
+    await test('verwijderd uit TikTok-collectie: post gaat eruit bij volledige doorloop', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.ttCollections = async () => ({ profile: 'https://www.tiktok.com/@me', collections: [
+          { id: '71', name: 'Food', count: 1, url: 'https://www.tiktok.com/@me/collection/Food-71' },
+          { id: '72', name: 'Home', count: 1, url: 'https://www.tiktok.com/@me/collection/Home-72' } ] });
+        const before = window.__mock.ttList;
+        window.__mock.ttList = async (a) => /Food-71/.test(a.url) ? { tiles: [S.tt('222')], complete: true, reason: 'end' } : before(a);
+      });
+      eq((await syncNow(page)).err, '');
+      const d = await db(page, () => ({ c333: state.db.posts['tt:333'].collections, c222: state.db.posts['tt:222'].collections, ig: state.db.posts.IG1.collections }));
+      ok(!d.c333.includes('Food'), '333 uit Food');
+      ok(d.c222.includes('Food'), '222 blijft');
+      ok(d.ig.includes('Food'), 'Instagram-post in dezelfde collectie blijft');
     });
     await test('twee TikTok-collecties met dezelfde naam tellen samen', async () => {
       const { page } = await boot(browser, base);
@@ -268,7 +332,8 @@ export async function run() {
       await syncNow(page);
       await page.evaluate(() => { openSettings(); updateSyncUi(); });
       const html = await page.evaluate(() => document.querySelector('#cStatus').innerHTML);
-      ok(/<b>Home<\/b>: TikTok meldt 3, inspo heeft 2\./.test(html), html);
+      ok(/<b>Home<\/b>: TikTok meldt 3, inspo heeft 1\./.test(html), html);
+      ok(/Uit deze collectie gehaald/.test(html), 'weggehaald gemeld: ' + html);
       ok(/https:\/\/www\.tiktok\.com\/@acc111\/video\/999/.test(html) || /tiktok\.com\/@[^"]*\/video\/999/.test(html), 'link naar TikTok: ' + html);
       ok(!/instagram\.com\/p\/tt/.test(html), 'geen Instagram-link voor TikTok');
       ok(/Instagram en TikTok/.test(html), 'kop noemt beide bronnen');

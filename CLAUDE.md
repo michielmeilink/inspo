@@ -30,9 +30,9 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
          audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, cv /* versie kleuranalyse */,
          ai /* {f: soort, t: techniek, m: sfeer, l: licht, s: onderwerp} */, aiv /* versie AI-labels */,
-         src /* ontbreekt = Instagram, 'yt' of 'tt' */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */ }
+         src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */ }
 ```
-`editedAt` bepaalt bij het samenvoegen wiens tags, notitie of `hidden` wint. De rest wordt aangevuld of samengevoegd.
+`editedAt` bepaalt bij het samenvoegen wiens tags, notitie of `hidden` wint. Collecties: per naam wint de kant met de nieuwste `cm[naam]` (ook een verwijdering); zonder `cm` aan beide kanten worden ze samengevoegd (`mergeColls`). De sync wijzigt lidmaatschap alleen via `setColl`. De rest wordt aangevuld of samengevoegd.
 
 ## app.js op hoofdlijnen
 - Crypto (`encryptDb`/`decryptDb`), GitHub (`ghGet`/`ghPut`/`ghCommitFiles`), data (`addPost`, `mergeInto`).
@@ -150,7 +150,8 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 
 ## Bekende beperkingen
 - Opgelost (30 nov 2026): nieuw opgeslagen posts kwamen in "zonder collectie". Oorzaak: Instagram zet een post die je aan een collectie toevoegt niet altijd bovenaan de collectie-feed, en de incrementele sync stopte na de eerste pagina zonder werk. Nu stopt een collectie pas vroeg als het lokale aantal posts gelijk is aan `collection_media_count` van Instagram.
-- Collectiecontrole (30 nov 2026): `runSync` schrijft `db.collCheck = {at, complete, colls: [{name, ig, local, seen?, extra?, skipped?}]}`. `ig` = `collection_media_count`, `seen` = codes die Instagram echt teruggaf (alleen bij een volledige doorloop), `extra` = posts die lokaal in de collectie staan maar niet meer op Instagram. `collCheckHtml` toont afwijkingen in instellingen (`#cStatus`). Zonder aantal van Instagram loopt de sync de collectie helemaal door. Nog open: een video uit Vrijgezellenfeest ontbreekt; de oorzaak is onbekend. Lees eerst de controle na Michiels volgende sync. Verwijderen uit een collectie op Instagram wordt nog niet overgenomen; `extra` laat dat alleen zien.
+- Collectiecontrole (30 nov 2026): `runSync` schrijft `db.collCheck = {at, complete, colls: [{name, ig, local, seen?, extra?, skipped?}]}`. `ig` = `collection_media_count`, `seen` = codes die Instagram echt teruggaf (alleen bij een volledige doorloop), `extra` = posts die lokaal in de collectie staan maar niet meer op Instagram. `collCheckHtml` toont afwijkingen in instellingen (`#cStatus`). Zonder aantal van Instagram loopt de sync de collectie helemaal door. Nog open: een video uit Vrijgezellenfeest ontbreekt; de oorzaak is onbekend. Lees eerst de controle na Michiels volgende sync.
+- Verwijderen uit een collectie (8 dec 2026, Instagram en TikTok): na een volledige doorloop haalt de sync posts die de bron niet meer in die collectie teruggeeft eruit (`row.removed`, gemeld in de controle). Veiligheidsgrens `safeToRemove`: alleen als de doorloop iets teruggaf en het om hooguit 3 posts of de helft van de collectie gaat; anders blijven ze als `extra` staan. Bij TikTok gebeurt dat alleen na een volledige lezing: vindt de snelle check (known) iets nieuws en klopt het aantal daarna niet meer, dan leest hij de collectie meteen helemaal.
 - Een tegel zonder thumbnail is een embed. Bij een staande reel met een liggende video blijven daar soms zwarte balken in zitten, of een "Watch on Instagram"-label. Na een volledige sync heeft elke post een echte thumbnail.
 - De embed-fallback heeft geen eigen tijdlijn. Video-URL's van Instagram verlopen; de speler haalt ze daarom elke keer vers op (met 20 minuten cache).
 - GitHub Pages bouwt bij elke commit opnieuw (zachte limiet van ongeveer 10 builds per uur). Data en thumbnails komen via de API en raw, dus daar heeft dat geen last van.

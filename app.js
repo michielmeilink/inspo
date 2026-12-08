@@ -137,6 +137,25 @@ function addPost(db, it) {
   return isNew;
 }
 
+/* Lidmaatschap van een collectie wijzigen vanuit een sync. p.cm[naam] = tijdstip van de laatste wijziging,
+ * zodat mergeInto weet welke kant nieuwer is; zonder tijdstip (oude data, import) worden collecties samengevoegd. */
+function setColl(p, name, on) {
+  if (p.collections.includes(name) === on) return false;
+  p.collections = on ? [...p.collections, name] : p.collections.filter(c => c !== name);
+  (p.cm || (p.cm = {}))[name] = Date.now();
+  return true;
+}
+function mergeColls(lp, rp) {
+  const lc = lp.collections || [], rc = rp.collections || [], lcm = lp.cm || {}, rcm = rp.cm || {};
+  lp.collections = [...new Set([...lc, ...rc])].filter((c) => {
+    const lt = lcm[c] || 0, rt = rcm[c] || 0;
+    if (!lt && !rt) return true;                // geen van beide weet wanneer: samenvoegen
+    return (rt > lt ? rc : lc).includes(c);     // anders wint de nieuwste wijziging (ook een verwijdering)
+  });
+  const cm = { ...lcm };
+  for (const [c, t] of Object.entries(rcm)) if (t > (cm[c] || 0)) cm[c] = t;
+  if (Object.keys(cm).length) lp.cm = cm;
+}
 function mergeDb(local, remote) { return mergeInto(JSON.parse(JSON.stringify(local)), remote); }
 function mergeInto(out, remote) {
   if (!out.tk && remote.tk) out.tk = remote.tk;
@@ -149,7 +168,7 @@ function mergeInto(out, remote) {
   for (const [code, rp] of Object.entries(remote.posts || {})) {
     const lp = out.posts[code];
     if (!lp) { out.posts[code] = rp; continue; }
-    for (const c of rp.collections || []) if (!lp.collections.includes(c)) lp.collections.push(c);
+    mergeColls(lp, rp);
     for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
@@ -646,10 +665,15 @@ function applyMeta(p, m) {
   if (p.gone) { p.gone = false; changed = true; }
   return changed;
 }
+// Posts uit een collectie halen alleen na een volledige doorloop die echt iets teruggaf, en niet als het meer dan
+// de helft zou zijn (dan is er eerder iets mis met het lezen): die blijven als "extra" in de controle staan.
+function safeToRemove(nExtra, nLocal, nSeen) {
+  return nExtra > 0 && nSeen > 0 && (nExtra <= 3 || nExtra * 2 <= nLocal);
+}
 function collCheckHtml(check) {
   if (!check) return 'Collecties zijn nog niet gecontroleerd. Dat gebeurt bij de volgende sync.';
   const when = fmtDate(check.at, true);
-  const bad = check.colls.filter(r => r.skipped || !r.ig || r.local !== r.ig || (r.extra && r.extra.length) || (r.seen != null && r.seen !== r.ig));
+  const bad = check.colls.filter(r => r.skipped || !r.ig || r.local !== r.ig || (r.extra && r.extra.length) || (r.removed && r.removed.length) || (r.seen != null && r.seen !== r.ig));
   // Rijen met src:'tt' komen van TikTok (syncTikTok), de rest van Instagram.
   const bron = check.colls.some(r => r.src === 'tt') ? 'Instagram en TikTok' : 'Instagram';
   const head = `Collecties gecontroleerd met ${bron} op ${when}${check.complete ? '' : ' (sync gestopt, niet alle collecties gezien)'}: `;
@@ -664,7 +688,8 @@ function collCheckHtml(check) {
     if (r.skipped) return `<li><b>${esc(r.name)}</b>: ${naam} gaf deze collectie niet terug.</li>`;
     const parts = [`${naam} meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
     if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`${naam} gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
-    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam}: ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
+    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam} (te veel om automatisch weg te halen): ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
+    if (r.removed && r.removed.length) parts.push(`Uit deze collectie gehaald, want niet meer in de collectie op ${naam}: ${r.removed.map(c => link(c, r.src)).join(', ')}.`);
     return `<li><b>${esc(r.name)}</b>: ${parts.map(x => x.includes('<a') ? x : esc(x)).join(' ')}</li>`;
   }).join('') + '</ul>';
 }
@@ -766,7 +791,7 @@ async function runSync() {
       if (ensure(m)) work++;
       const p = db.posts[m.code];
       if (m.audio && !p.audio) work++;   // muziek nog niet bekend: deze pagina telt als werk
-      if (collection && !p.collections.includes(collection)) { p.collections.push(collection); work++; }
+      if (collection && setColl(p, collection, true)) work++;
       applyMeta(p, m);
       if (!p.thumb && !p.hidden && m.thumb) { work++; await makeThumb(p, m.thumb); await pause(60); }
     }
@@ -832,7 +857,16 @@ async function runSync() {
         if (g.skipped) { check.colls.push({ name: g.name, skipped: true }); continue; }
         const local = Object.values(db.posts).filter(p => !p.src && p.collections.includes(g.name));
         const row = { name: g.name, ig: g.ig, local: local.length };
-        if (g.full) { row.seen = g.seen.size; row.extra = local.filter(p => !g.seen.has(p.code)).map(p => p.code); }
+        if (g.full) {
+          row.seen = g.seen.size;
+          const extra = local.filter(p => !g.seen.has(p.code));
+          if (!sync.stop && safeToRemove(extra.length, local.length, g.seen.size)) {
+            extra.forEach(p => setColl(p, g.name, false));
+            row.removed = extra.map(p => p.code);
+            row.local -= extra.length;
+            row.extra = [];
+          } else row.extra = extra.map(p => p.code);
+        }
         check.colls.push(row);
       }
       check.complete = !sync.stop;
@@ -1976,7 +2010,7 @@ async function syncTikTok({ makeThumb, check, incremental }) {
       if (!p.caption && t.caption) p.caption = t.caption;
     }
     p.ttSeen = 1;   // gezien op TikTok (export-posts die geen favoriet meer zijn, krijgen dit niet)
-    if (collection && !p.collections.includes(collection)) p.collections.push(collection);
+    if (collection) setColl(p, collection, true);
     if (!p.thumb && !p.hidden && t.cover) { await makeThumb(p, t.cover); await pause(60); }
     if (++done % 10 === 0) progress(-1, `tiktok, ${done} posts`);
   };
@@ -2007,19 +2041,33 @@ async function syncTikTok({ makeThumb, check, incremental }) {
     // een video eruit en een andere erin houdt het aantal gelijk, en dan miste de nieuwe (Food, 8 dec 2026).
     const quick = incremental && g.count && mine().length === g.count && mine().every(p => p.thumb || p.hidden);
     const known = quick ? mine().map(p => p.vid) : null;
-    const seen = new Set();
-    let complete = true;
-    for (const c of g.list) {
-      if (sync.stop) break;
-      await politePause();
-      progress(-1, `tiktok-collectie ${g.name}`);
-      const url = c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}`;
-      const r = await extCall('ttList', known ? { url, known } : { url }, TT_LONG);
-      complete = complete && r.complete;
-      for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
-    }
+    let seen = new Set(), complete = true;
+    const readAll = async (known) => {
+      seen = new Set(); complete = true;
+      for (const c of g.list) {
+        if (sync.stop) break;
+        await politePause();
+        progress(-1, `tiktok-collectie ${g.name}`);
+        const url = c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}`;
+        const r = await extCall('ttList', known ? { url, known } : { url }, TT_LONG);
+        complete = complete && r.complete;
+        for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
+      }
+    };
+    await readAll(known);
+    // Snelle check vond iets nieuws, maar het aantal klopt nu niet meer: er is ook iets uit. Dan alsnog helemaal lezen.
+    if (known && !complete && !sync.stop && mine().length !== g.count) await readAll(null);
     const row = { name: g.name, src: 'tt', ig: g.count, local: mine().length };
-    if (complete && !sync.stop) { row.seen = seen.size; row.extra = mine().filter(p => !seen.has(p.code)).map(p => p.vid); }
+    if (complete && !sync.stop) {
+      row.seen = seen.size;
+      const extra = mine().filter(p => !seen.has(p.code));
+      if (safeToRemove(extra.length, row.local, seen.size)) {
+        extra.forEach(p => setColl(p, g.name, false));
+        row.removed = extra.map(p => p.vid);
+        row.local -= extra.length;
+        row.extra = [];
+      } else row.extra = extra.map(p => p.vid);
+    }
     rows.push(row);
   }
   if (check) check.colls.push(...rows);
