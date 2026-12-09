@@ -1192,7 +1192,7 @@ function mountPlayer(crop, p, m, idx) {
   };
   let raf = 0;
   const loop = () => { keepInLoop(); paint(); raf = requestAnimationFrame(loop); };
-  player.stop = () => cancelAnimationFrame(raf);
+  player.stop = () => { cancelAnimationFrame(raf); player.stopRev?.(); };
   v.addEventListener('play', () => { syncUi(); cancelAnimationFrame(raf); loop(); });
   v.addEventListener('loadedmetadata', paintIo);
   v.addEventListener('pause', () => { syncUi(); cancelAnimationFrame(raf); paint(); });
@@ -1219,6 +1219,51 @@ function mountPlayer(crop, p, m, idx) {
     }
   });
   const setRate = (r) => { v.playbackRate = r; ui.rate.textContent = String(r).replace('.', ',') + '×'; };
+  player.setRate = setRate;
+  // JKL zoals in een montageprogramma: l vooruit (nog eens = 2×, 4×, 8×), j achteruit (idem), k pauze/afspelen.
+  // Achteruit kan een <video> niet zelf: we zoeken stap voor stap terug. YouTube kan hooguit 2×, TikTok alleen 1×.
+  const SPEEDS = [1, 2, 4, 8];
+  const maxRate = it.frame === 'yt' ? 2 : it.frame === 'tt' ? 1 : 8;
+  const sp = (r) => String(r).replace('.', ',') + '×';
+  let rev = 0, revRaf = 0, revLast = 0, revSeek = 0, revT = 0;
+  const stopRev = () => {
+    if (!rev) return false;
+    rev = 0; cancelAnimationFrame(revRaf); wrap.classList.remove('rev'); setRate(v.playbackRate);
+    return true;
+  };
+  const revTick = (now) => {
+    if (!rev) return;
+    revT -= Math.min(0.25, (now - revLast) / 1000) * rev; revLast = now;
+    const has = io.on && (io.i != null || io.o != null);
+    const [lo, hi] = span();
+    if (has && revT <= lo) revT = hi;
+    if (revT <= 0) { revT = 0; v.currentTime = 0; paint(); stopRev(); return; }
+    // Niet sneller zoeken dan de speler bijhoudt (ingesloten spelers: hooguit ±8 keer per seconde).
+    if (!v.seeking && now - revSeek > (it.frame ? 120 : 30)) { revSeek = now; v.currentTime = revT; paint(); }
+    revRaf = requestAnimationFrame(revTick);
+  };
+  player.stopRev = stopRev;
+  player.reversing = () => rev > 0;
+  player.shuttle = (dir) => {
+    if (dir > 0) {
+      if (stopRev() || v.paused) { setRate(1); v.play().catch(() => {}); toast('▶ 1×', 700); return; }
+      const next = SPEEDS.find(x => x > v.playbackRate);
+      if (!next || next > maxRate) { toast(maxRate === 1 ? 'TikTok kan niet sneller afspelen.' : `Sneller dan ${sp(maxRate)} kan hier niet.`, 1500); return; }
+      setRate(next); toast('▶ ' + sp(next), 700);
+      return;
+    }
+    if (rev) {
+      const next = SPEEDS.find(x => x > rev);
+      if (!next) return;
+      rev = next;
+    } else {
+      v.pause(); rev = 1; revT = v.currentTime; revLast = performance.now(); revSeek = 0;
+      wrap.classList.add('rev');
+      revRaf = requestAnimationFrame(revTick);
+    }
+    ui.rate.textContent = '◀ ' + sp(rev);
+    toast('◀ ' + sp(rev), 700);
+  };
   // Snelheid in stappen (- en =); TikTok kent geen snelheid.
   player.rate = (d) => {
     if (it.frame === 'tt') { toast('TikTok kan niet langzamer afspelen.', 1800); return; }
@@ -1233,7 +1278,7 @@ function mountPlayer(crop, p, m, idx) {
 
   const frac = (x) => { const r = ui.bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
   const seek = (x) => { const d = dur(); if (d) { v.currentTime = frac(x) * d; paint(); } };
-  ui.bar.addEventListener('pointerdown', (e) => { ui.bar.setPointerCapture(e.pointerId); wrap.classList.add('scrub'); seek(e.clientX); });
+  ui.bar.addEventListener('pointerdown', (e) => { player.stopRev?.(); ui.bar.setPointerCapture(e.pointerId); wrap.classList.add('scrub'); seek(e.clientX); });
   ui.bar.addEventListener('pointermove', (e) => {
     const f = frac(e.clientX);
     ui.tip.textContent = fmt(f * dur());
@@ -1271,7 +1316,7 @@ function rememberSound(muted) { if (isMobile()) mobileSound = !muted; else store
 function setKeysHint(video, n) {
   const parts = [];
   if (n > 1) parts.push('pijl omhoog en omlaag vorige of volgende slide', `1 tot ${Math.min(n, 9)} direct naar een slide`);
-  if (video) parts.push('spatie of k afspelen', 'j en l 5 seconden terug of vooruit', 'komma en punt per frame', 'm geluid',
+  if (video) parts.push('k of spatie afspelen of pauze', 'l vooruit en j achteruit (nog eens = sneller)', '3 en 4 frame terug of vooruit', 'm geluid',
     'i en o in- en uitpunt (shift springt erheen)', 'p lus aan of uit', 'x punten wissen', '- en = langzamer of sneller');
   parts.push('pijl links en rechts vorige of volgende post');
   const el = $('#sKeys');
@@ -1287,7 +1332,11 @@ function slideKey(e) {
 function togglePlay() {
   const v = player && player.v;
   if (!v) return;
-  if (v.paused) v.play().catch(() => {}); else v.pause();
+  if (player.stopRev?.()) return;   // achteruit afspelen: stoppen
+  if (v.paused) {
+    if (v.playbackRate > 1 && player.setRate) player.setRate(1);   // na snel vooruit weer gewoon afspelen
+    v.play().catch(() => {});
+  } else v.pause();
 }
 function destroyPlayer() {
   if (!player) return;
@@ -1305,10 +1354,10 @@ function playerKey(e) {
   if (!v) return false;
   const k = e.key.toLowerCase();
   if (k === ' ' || k === 'k') togglePlay();
-  else if (k === 'j') v.currentTime = Math.max(0, v.currentTime - 5);
-  else if (k === 'l') v.currentTime = Math.min(v.duration || 0, v.currentTime + 5);
-  else if (k === ',') { v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / 30); }
-  else if (k === '.') { v.pause(); v.currentTime = v.currentTime + 1 / 30; }
+  else if (k === 'j' && player.shuttle) player.shuttle(-1);
+  else if (k === 'l' && player.shuttle) player.shuttle(1);
+  else if (k === '3' || k === ',') { player.stopRev?.(); v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / 30); }
+  else if (k === '4' || k === '.') { player.stopRev?.(); v.pause(); v.currentTime = v.currentTime + 1 / 30; }
   else if (k === 'm') { v.muted = !v.muted; rememberSound(v.muted); }
   else if (k === 'i' && player.io) e.shiftKey ? player.io.jump('i') : player.io.set('i');
   else if (k === 'o' && player.io) e.shiftKey ? player.io.jump('o') : player.io.set('o');

@@ -69,6 +69,74 @@ export async function run() {
       eq(await page.evaluate(() => player.v.playbackRate), 2);
     });
 
+    await test('3 en 4 stappen een frame terug en vooruit', async () => {
+      await seek(2);
+      await key('4');
+      const a = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 150)); return [player.v.paused, player.v.currentTime]; });
+      await key('3'); await key('3');
+      const b = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 150)); return player.v.currentTime; });
+      eq(a[0], true);
+      ok(Math.abs(a[1] - (2 + 1 / 30)) < 0.005, 'vooruit ' + a[1]);
+      ok(Math.abs(b - (2 - 1 / 30)) < 0.005, 'terug ' + b);
+    });
+
+    await test('l speelt af, nog eens l = 2×, 4×, 8×; k pauzeert en speelt daarna 1×', async () => {
+      await page.evaluate(() => { player.io.clear(); player.setRate(1); });
+      await seek(0.2);
+      const rates = [];
+      for (let n = 0; n < 4; n++) { await key('l'); rates.push(await page.evaluate(() => [player.v.paused, player.v.playbackRate])); }
+      eq(rates, [[false, 1], [false, 2], [false, 4], [false, 8]]);
+      await key('l');
+      eq(await page.evaluate(() => player.v.playbackRate), 8, 'niet boven 8×');
+      await key('k');
+      eq(await page.evaluate(() => player.v.paused), true);
+      await key('k');
+      eq(await page.evaluate(() => [player.v.paused, player.v.playbackRate]), [false, 1]);
+    });
+
+    await test('j speelt achteruit, nog eens j = sneller, l stopt het en speelt vooruit', async () => {
+      await seek(3.5);
+      await key('j');
+      const a = await page.evaluate(async () => {
+        const t0 = player.v.currentTime;
+        await new Promise(r => setTimeout(r, 800));
+        return { paused: player.v.paused, rev: player.reversing(), d: t0 - player.v.currentTime, btn: $('[data-act=rate]').textContent };
+      });
+      ok(a.paused && a.rev, 'achteruit, video zelf gepauzeerd');
+      ok(a.d > 0.4 && a.d < 1.2, 'ongeveer 1× terug: ' + a.d);
+      eq(a.btn, '◀ 1×');
+      await key('j');
+      const b = await page.evaluate(async () => {
+        const t0 = player.v.currentTime;
+        await new Promise(r => setTimeout(r, 500));
+        return { d: t0 - player.v.currentTime, btn: $('[data-act=rate]').textContent };
+      });
+      ok(b.d > 0.6, '2× terug: ' + b.d);
+      eq(b.btn, '◀ 2×');
+      await key('l');
+      eq(await page.evaluate(() => [player.reversing(), player.v.paused, player.v.playbackRate, $('[data-act=rate]').textContent]), [false, false, 1, '1×']);
+      await page.evaluate(() => player.v.pause());
+    });
+
+    await test('achteruit tot het begin stopt; met lus springt hij naar het uitpunt', async () => {
+      await seek(0.3);
+      await key('j');
+      eq(await page.evaluate(async () => { await new Promise(r => setTimeout(r, 900)); return [player.reversing(), player.v.currentTime]; }), [false, 0]);
+      await seek(1); await key('i');
+      await seek(1.6); await key('o');
+      await seek(1.2);
+      await key('j');
+      const r = await page.evaluate(async () => {
+        const s = [];
+        for (let n = 0; n < 10; n++) { await new Promise(r => setTimeout(r, 120)); s.push(player.v.currentTime); }
+        player.stopRev();
+        return { min: Math.min(...s), max: Math.max(...s), wrapped: s.some((t, i) => i && t > s[i - 1]) };
+      });
+      ok(r.wrapped, 'naar het uitpunt gesprongen');
+      ok(r.min >= 0.95 && r.max <= 1.65, `bereik ${r.min}–${r.max}`);
+      await key('x');
+    });
+
     await test('punten blijven bewaard bij opnieuw openen', async () => {
       await seek(1); await key('i');
       const r = await page.evaluate(async () => {
