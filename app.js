@@ -1263,81 +1263,137 @@ function hayOf(p) {
 }
 
 /* ---------- Kleur ----------
- * Uit elke thumbnail: kleurnamen (aandeel van het beeld), toon (warm/koel/donker/licht/zwart-wit/kleurrijk)
- * en een palet van maximaal 5 duidelijk verschillende kleuren. Alles lokaal in de browser. */
-const COLOR_V = 1;
-const HUES = [['rood', 345, 15], ['oranje', 15, 42], ['geel', 42, 68], ['groen', 68, 160], ['cyaan', 160, 198],
-  ['blauw', 198, 255], ['paars', 255, 290], ['roze', 290, 345]];
+ * Uit elke thumbnail: kleurnamen, toon (warm/koel/donker/licht/kleurrijk/accent/zwart-wit), een palet van maximaal
+ * 5 duidelijk verschillende kleuren en een sorteersleutel (ck). Alles lokaal in de browser.
+ * Versie 2 (9 dec 2026): rekent in OKLab/OKLCH (tinten zoals het oog ze ziet), weegt pixels op verzadiging (een felle
+ * jas wint van een flauwe achtergrond), telt huid nauwelijks mee voor 'warm' en snijdt zwarte balken eraf. */
+const COLOR_V = 2;
+// Tintgrenzen in OKLCH-graden. Puur rood ligt op 29°, oranje rond 60°, geel 110°, groen 142°, cyaan 195°, blauw 264°.
+const HUES = [['rood', 10, 45], ['oranje', 45, 80], ['geel', 80, 120], ['groen', 120, 175], ['cyaan', 175, 230],
+  ['blauw', 230, 285], ['paars', 285, 330], ['roze', 330, 10]];
 const SWATCH = {
   rood: '#d64a3b', oranje: '#e88a35', geel: '#e3c440', groen: '#5d9b55', cyaan: '#43aebc', blauw: '#3b67cf',
   paars: '#7953c4', roze: '#d867a5', zwart: '#000000', grijs: '#8a8a86', wit: '#f4f3ee',
 };
 const COLOR_ORDER = ['rood', 'oranje', 'geel', 'groen', 'cyaan', 'blauw', 'paars', 'roze', 'zwart', 'grijs', 'wit'];
-const TONES = ['warm', 'koel', 'donker', 'licht', 'kleurrijk', 'zwart-wit'];
+const NEUTRALS = ['zwart', 'grijs', 'wit'];
+const TONES = ['warm', 'koel', 'donker', 'licht', 'kleurrijk', 'accent', 'zwart-wit'];
 function hueName(h) {
   for (const [n, a, b] of HUES) if (a > b ? (h >= a || h < b) : (h >= a && h < b)) return n;
   return 'rood';
+}
+const SRGB_LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+function oklab(r, g, b) {
+  const R = SRGB_LIN[r], G = SRGB_LIN[g], B = SRGB_LIN[b];
+  const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
+  const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
+  const s = Math.cbrt(0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+// Rand van zwarte balken (letterbox/pillarbox). Alleen als beide kanten ongeveer even dik zijn: een donkere lucht
+// bovenin is geen balk.
+function trimBars(dark, len, across) {
+  let a = 0, b = len;
+  while (b - a > len * 0.3 && across(a) >= 0.95) a++;
+  while (b - a > len * 0.3 && across(b - 1) >= 0.95) b--;
+  const top = a, bot = len - b;
+  if (!top || !bot || Math.min(top, bot) < 0.5 * Math.max(top, bot)) return [0, len];
+  return [a, b];
+}
+function colorStats(rgba, W, H) {
+  const N = W * H, Ls = new Float32Array(N), As = new Float32Array(N), Bs = new Float32Array(N);
+  for (let i = 0; i < N; i++) [Ls[i], As[i], Bs[i]] = oklab(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+  const dark = (i) => Ls[i] < 0.16 && Math.hypot(As[i], Bs[i]) < 0.03;
+  const [y0, y1] = trimBars(dark, H, (y) => { let k = 0; for (let x = 0; x < W; x++) k += dark(y * W + x); return k / W; });
+  const [x0, x1] = trimBars(dark, W, (x) => { let k = 0; for (let y = y0; y < y1; y++) k += dark(y * W + x); return k / (y1 - y0); });
+
+  const share = {}, strong = {}, hueSum = {};
+  const bins = new Map();
+  let n = 0, sumL = 0, chromaW = 0, warmS = 0, coolS = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = y * W + x, L = Ls[i], a = As[i], b = Bs[i], C = Math.hypot(a, b);
+    n++; sumL += L;
+    let name;
+    if (L < 0.25) name = 'zwart';
+    else if (C < 0.03) name = L > 0.9 ? 'wit' : 'grijs';
+    if (name) share[name] = (share[name] || 0) + 1;
+    else {
+      const h = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360;
+      name = hueName(h);
+      const w = Math.min(1, C / 0.12);
+      share[name] = (share[name] || 0) + w;
+      chromaW += w;
+      // Huid (licht, gedempt oranje) telt nauwelijks mee: anders is elk beeld met een gezicht 'warm'.
+      const skin = h >= 35 && h < 80 && C < 0.1 && L > 0.45 && L < 0.88;
+      const warmth = name === 'rood' || name === 'oranje' ? 1 : name === 'geel' ? 0.8 : name === 'roze' ? 0.5 : 0;
+      warmS += w * warmth * (skin ? 0.25 : 1);
+      coolS += w * (name === 'cyaan' || name === 'blauw' ? 1 : name === 'paars' ? 0.5 : 0);
+      if (C > 0.13) strong[name] = (strong[name] || 0) + 1;
+      const hs = hueSum[name] || (hueSum[name] = [0, 0, 0, 0]);
+      hs[0] += a * w; hs[1] += b * w; hs[2] += L * w; hs[3] += w;
+    }
+    const o = i * 4, key = (rgba[o] >> 5) << 6 | (rgba[o + 1] >> 5) << 3 | (rgba[o + 2] >> 5);
+    const bb = bins.get(key) || [0, 0, 0, 0];
+    bb[0]++; bb[1] += rgba[o]; bb[2] += rgba[o + 1]; bb[3] += rgba[o + 2];
+    bins.set(key, bb);
+  }
+  const sh = (k) => (share[k] || 0) / n;
+  const cl = COLOR_ORDER.filter(k => NEUTRALS.includes(k) ? sh(k) > 0.3 : sh(k) > 0.08);
+  const tones = [];
+  if (warmS / n > 0.2 && warmS > coolS * 2) tones.push('warm');
+  if (coolS / n > 0.12 && coolS > warmS * 1.5) tones.push('koel');
+  const meanL = sumL / n;
+  if (meanL < 0.38) tones.push('donker');
+  if (meanL > 0.75) tones.push('licht');
+  if (HUES.filter(([k]) => sh(k) > 0.06).length >= 3) tones.push('kleurrijk');
+  // Accent: een rustig beeld met één kleine, felle kleur (de rode jas).
+  if (chromaW / n < 0.15) {
+    const pop = HUES.map(([k]) => k).filter(k => (strong[k] || 0) / n >= 0.008);
+    if (pop.length) { tones.push('accent'); for (const k of pop) if (!cl.includes(k)) cl.push(k); }
+  }
+  if (chromaW / n < 0.02 && !tones.includes('accent')) tones.push('zwart-wit');
+  cl.sort((a, b) => COLOR_ORDER.indexOf(a) - COLOR_ORDER.indexOf(b));
+
+  // Sorteersleutel: de sterkste tint [graden, L×100, C×1000]; zonder kleur [-1, L×100, 0].
+  let best = null;
+  for (const [k] of HUES) if (sh(k) > 0.03 && (!best || sh(k) > sh(best))) best = k;
+  let ck;
+  if (best) {
+    const [sa, sb, sl, sw] = hueSum[best];
+    ck = [Math.round((Math.atan2(sb, sa) * 180 / Math.PI + 360) % 360), Math.round(sl / sw * 100), Math.round(Math.hypot(sa, sb) / sw * 1000)];
+  } else ck = [-1, Math.round(meanL * 100), 0];
+
+  // Palet: veelvoorkomende kleuren, verzadigde iets voorgetrokken, onderling duidelijk verschillend (OKLab-afstand).
+  const cand = [...bins.values()].filter(bb => bb[0] >= 2).map(bb => {
+    const rgb = [bb[1] / bb[0], bb[2] / bb[0], bb[3] / bb[0]].map(Math.round);
+    const lab = oklab(...rgb);
+    return { rgb, lab, score: bb[0] * (0.5 + Math.min(1, Math.hypot(lab[1], lab[2]) / 0.12)) };
+  }).sort((a, b) => b.score - a.score);
+  const pal = [];
+  for (const c of cand) {
+    if (pal.every(p => Math.hypot(p.lab[0] - c.lab[0], p.lab[1] - c.lab[1], p.lab[2] - c.lab[2]) > 0.1)) pal.push(c);
+    if (pal.length === 5) break;
+  }
+  return { cl: [...cl, ...tones], ck, pal: pal.map(c => '#' + c.rgb.map(x => x.toString(16).padStart(2, '0')).join('')) };
 }
 async function analyzeColor(url) {
   const img = new Image();
   img.src = url;
   await img.decode();
-  const W = 36, H = 64;
+  const W = 40, H = Math.max(24, Math.min(96, Math.round(W * (img.naturalHeight || 16) / (img.naturalWidth || 9))));
   const c = new OffscreenCanvas(W, H);
   const g = c.getContext('2d', { willReadFrequently: true });
   g.drawImage(img, 0, 0, W, H);
-  const d = g.getImageData(0, 0, W, H).data;
-  const n = W * H;
-  let L = 0, colored = 0;
-  const buckets = {};
-  const bins = new Map();
-  for (let i = 0; i < d.length; i += 4) {
-    const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
-    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), l = (mx + mn) / 2, dl = mx - mn;
-    const s = dl === 0 ? 0 : dl / (1 - Math.abs(2 * l - 1));
-    let h = 0;
-    if (dl) {
-      if (mx === r) h = 60 * (((gg - b) / dl) % 6);
-      else if (mx === gg) h = 60 * ((b - r) / dl + 2);
-      else h = 60 * ((r - gg) / dl + 4);
-      if (h < 0) h += 360;
-    }
-    L += l;
-    let name;
-    if (l < 0.12) name = 'zwart';
-    else if (l > 0.88 && s < 0.4) name = 'wit';
-    else if (s < 0.18 || dl < 0.08) name = 'grijs';
-    else { name = hueName(h); colored++; }
-    buckets[name] = (buckets[name] || 0) + 1;
-    const key = (d[i] >> 5) << 6 | (d[i + 1] >> 5) << 3 | (d[i + 2] >> 5);
-    const bb = bins.get(key) || [0, 0, 0, 0];
-    bb[0]++; bb[1] += d[i]; bb[2] += d[i + 1]; bb[3] += d[i + 2];
-    bins.set(key, bb);
-  }
-  L /= n;
-  const cl = [];
-  for (const k of COLOR_ORDER) {
-    const share = (buckets[k] || 0) / n;
-    if (['zwart', 'grijs', 'wit'].includes(k) ? share > 0.3 : share > 0.1) cl.push(k);
-  }
-  const satShare = colored / n;
-  const share = (k) => (buckets[k] || 0) / n;
-  // Warm/koel op tint: groen en paars tellen niet mee
-  const warmS = share('rood') + share('oranje') + share('geel') + share('roze') * 0.5;
-  const coolS = share('cyaan') + share('blauw') + share('paars') * 0.5;
-  if (warmS > 0.2 && warmS > coolS * 1.6) cl.push('warm');
-  if (coolS > 0.2 && coolS > warmS * 1.6) cl.push('koel');
-  if (L < 0.27) cl.push('donker');
-  if (L > 0.6) cl.push('licht');
-  if (HUES.filter(([k]) => share(k) > 0.07).length >= 3) cl.push('kleurrijk');
-  if (satShare < 0.02) cl.push('zwart-wit');
-  const pal = [];
-  for (const bb of [...bins.values()].sort((a, b) => b[0] - a[0])) {
-    const rgb = [bb[1] / bb[0], bb[2] / bb[0], bb[3] / bb[0]].map(Math.round);
-    if (pal.every(p => Math.hypot(p[0] - rgb[0], p[1] - rgb[1], p[2] - rgb[2]) > 52)) pal.push(rgb);
-    if (pal.length === 5) break;
-  }
-  return { cl, pal: pal.map(rgb => '#' + rgb.map(x => x.toString(16).padStart(2, '0')).join('')) };
+  return colorStats(g.getImageData(0, 0, W, H).data, W, H);
+}
+// Sorteren op kleur: door het kleurenwiel vanaf rood, daarna de kleurloze posts van licht naar donker.
+function colorKey(p) {
+  const k = p.ck;
+  if (!k) return 2000;
+  if (k[0] < 0) return 1000 + (100 - k[1]);
+  return (k[0] - 10 + 360) % 360;
 }
 
 const colorJob = { running: false };
@@ -1353,7 +1409,7 @@ async function runColorAnalysis() {
       const p = todo.shift();
       try {
         const r = await analyzeColor(await thumbUrl(p.thumb));
-        p.cl = r.cl; p.pal = r.pal; p.cv = COLOR_V;
+        p.cl = r.cl; p.pal = r.pal; p.ck = r.ck; p.cv = COLOR_V;
       } catch { /* thumbnail nu niet bereikbaar: volgende keer opnieuw */ }
       done++;
       if (!sync.running && !labeling.running) progress(done / total, `kleuren analyseren ${done} van ${total}`);
@@ -2202,6 +2258,7 @@ function computeList() {
     old: (a, b) => (a.savedAt || 0) - (b.savedAt || 0),
     owner: (a, b) => (a.owner || '~').localeCompare(b.owner || '~') || (b.savedAt - a.savedAt),
     edited: (a, b) => (b.editedAt || 0) - (a.editedAt || 0) || (b.savedAt - a.savedAt),
+    color: (a, b) => colorKey(a) - colorKey(b) || (b.savedAt || 0) - (a.savedAt || 0),
   }[state.sort];
   return arr.sort(by);
 }

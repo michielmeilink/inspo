@@ -28,7 +28,7 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
 db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt, ttSyncedAt, collCheck }
 Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collections: [], tags: [], note,
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
-         audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, cv /* versie kleuranalyse */,
+         audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, ck /* sorteersleutel kleur */, cv /* versie kleuranalyse */,
          ai /* {f: soort, t: techniek, m: sfeer, l: licht, s: onderwerp} */, aiv /* versie AI-labels */,
          src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */,
          slides /* [{t: naam in thumbs/, w, h, v?: video}] carousel-slides */, photo /* TikTok-fotopost */, ttk /* soort (video/foto) bekend */ }
@@ -59,7 +59,12 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 - **Zoeken en filters**: `hayOf(p)` is een gecachte zoekstring per post (account, caption, notitie, tags, collecties, kleuren, muziek, AI-labels). Die wordt leeggemaakt bij `markDirty`. Elk zoekwoord moet voorkomen.
   - Filters staan in `state.cf` (kleuren en tonen) en `state.lf` (labels als `groep:waarde`, groepen f/t/m/l/s en a = muziekartiest). Alle filters moeten tegelijk kloppen. De zijbalk toont inklapbare groepen (`renderFacets`), en boven de wall staan chips met de actieve filters (`#active`). In de URL: `?k=blauw,warm&l=m:moody|a:bonobo`, ook in de geschiedenis.
   - Op mobiel klapt het filterpaneel open met de knop "filters (n)".
-- **Kleur** (`analyzeColor`, `runColorAnalysis`): lokaal uit elke thumbnail, verkleind naar 36x64. Levert kleurnamen op (aandeel > 10%; zwart, grijs en wit > 30%), plus de tonen warm en koel (op tint), donker, licht, kleurrijk (≥ 3 tinten) en zwart-wit, en een palet van maximaal 5 kleuren. Draait 2,5 s na het ontgrendelen en na een sync, met 4 tegelijk. Wordt opnieuw gedaan als `COLOR_V` verandert.
+- **Kleur** (`analyzeColor` → `colorStats`, `runColorAnalysis`; versie 2 sinds 9 dec 2026): lokaal uit elke thumbnail, verkleind naar 40 px breed (verhouding behouden). Draait 2,5 s na het ontgrendelen en na een sync, met 4 tegelijk. Wordt opnieuw gedaan als `COLOR_V` verandert.
+  - Rekent in OKLab/OKLCH; tintgrenzen in `HUES` (OKLCH-graden). Kleurpixels wegen naar verzadiging (`min(1, C/0.12)`), zodat een felle kleur wint van een flauwe achtergrond. Kleurnaam bij gewogen aandeel > 8%; zwart, grijs en wit bij > 30% van de oppervlakte.
+  - Zwarte balken (`trimBars`) worden eraf gesneden, alleen als boven en onder (of links en rechts) ongeveer even dik zijn.
+  - Tonen: warm/koel op tint, waarbij huid (gedempt licht oranje) maar voor 25% meetelt (v1 gaf 50 van 57 posts 'warm'); donker/licht op gemiddelde L; kleurrijk (≥ 3 tinten); accent (rustig beeld met ≥ 0,8% felle pixels van één tint, die tint komt dan ook in `cl`); zwart-wit (zonder accent).
+  - `p.ck` = sorteersleutel `[tint°, L×100, C×1000]` van de sterkste tint, of `[-1, L×100, 0]` zonder kleur. Sorteren "op kleur" (`colorKey`) loopt door het kleurenwiel vanaf rood, daarna kleurloos van licht naar donker.
+  - Palet: max 5 kleuren, verzadigde voorgetrokken, onderling > 0,1 OKLab-afstand. Tests: `tests/color.test.mjs`.
 - **Muziek**: de extensie leest `clips_metadata.music_info`, `original_sound_info` of `music_metadata`. Een sync loopt door zolang er posts zonder muziek in de feed staan.
 - **AI-labels** (`runLabeling`): via de officiële `@anthropic-ai/sdk` 1.6.0 van jsdelivr (`+esm`), in de browser met `dangerouslyAllowBrowser`. De API-sleutel van Michiel staat in `insp.ak`.
   - Model `claude-opus-5-5` met effort `low`, structured output (`json_schema` met vaste woordenlijsten in `TAXO`), en `fallbacks: 'default'` met beta `server-side-fallback-2026-07-01`.
@@ -136,7 +141,8 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
-  - `cache` (thumbnail- en data.enc-cache, TikTok-geluid).
+  - `cache` (thumbnail- en data.enc-cache, TikTok-geluid);
+  - `color` (kleuranalyse met nagemaakte beelden, sorteren op kleur).
 
   De repo is publiek: gebruik in fixtures nooit echte accounts, video-id's of collecties van Michiel. `node tests/screenshot.mjs <map>` maakt screenshots van de wall.
 - **Lokaal testen**: zet in `.claude/launch.json` van de sessie een python `http.server` op poort 8765 met `-d` naar deze map.

@@ -1,6 +1,6 @@
 // Alle tests: node tests/run.mjs (eenmalig: cd tests && npm install)
 import { summary } from './lib.mjs';
-const suites = process.argv.slice(2).length ? process.argv.slice(2) : ['tiktok', 'background', 'sync', 'cache'];
+const suites = process.argv.slice(2).length ? process.argv.slice(2) : ['tiktok', 'background', 'sync', 'cache', 'color'];
 for (const s of suites) {
   try { await (await import(`./${s}.test.mjs`)).run(); }
   catch (e) { if (e.code === 'ERR_MODULE_NOT_FOUND' && !process.argv[2]) continue; console.log(`  FAIL suite ${s}: ${e.message}`); process.exitCode = 1; }
