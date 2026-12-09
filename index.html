@@ -118,6 +118,7 @@
       </div>
       <div id="sAudio" class="small"></div>
       <div id="sPal" class="pal"></div>
+      <div id="sLike" class="small"></div>
       <div id="sLabels" class="labels small"></div>
       <p id="sCaption" class="caption"></p>
 
@@ -192,6 +193,13 @@
       <section class="needs-unlock">
         <h3>TikTok</h3>
         <p class="dim small">Vraag in de TikTok-app je gegevens aan: Profiel → menu → Instellingen en privacy → Account → Je gegevens downloaden, formaat JSON. Importeer het bestand daarna met importeer export. Je favorieten komen erin; TikTok-collecties zitten niet in de export. TikTok geeft geen thumbnails vrij, dus tegels tonen de TikTok-speler. Herhaal de export als je nieuwe favorieten wilt toevoegen.</p>
+      </section>
+
+      <section class="needs-unlock">
+        <h3>Meer zoals dit</h3>
+        <p class="dim small">Een beeldmodel (CLIP) draait in deze browser en maakt van elke thumbnail een vingerafdruk. Daarmee vind je posts die op elkaar lijken (knop in de speler, of <kbd>s</kbd>) en kun je zoeken op wat er te zien is (in het Engels, bijv. „neon street at night”). Niets gaat naar een externe dienst; de vingerafdrukken staan versleuteld in de repo. Het model wordt eenmalig gedownload (±300 MB). Doe dit op de desktop; op je telefoon werkt „meer zoals dit” daarna ook.</p>
+        <div class="row"><button type="button" id="clipToggle" class="solid">schakel in</button></div>
+        <p id="clipStatus" class="dim small"></p>
       </section>
 
       <section class="needs-unlock">

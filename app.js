@@ -18,7 +18,7 @@ const store = {
 
 const state = {
   db: null, password: null, blob: null, sha: null,
-  view: store.get('view', 'all'), q: '', tag: null, sort: store.get('sort', 'new'), mode: store.get('mode', 'wall'), cf: [], lf: [],
+  view: store.get('view', 'all'), q: '', tag: null, sort: store.get('sort', 'new'), mode: store.get('mode', 'wall'), cf: [], lf: [], like: null, vq: null,
   list: [], openIdx: -1, saving: false, again: false,
 };
 
@@ -163,6 +163,15 @@ function mergeInto(out, remote) {
   if (!out.ytClient && remote.ytClient) out.ytClient = remote.ytClient;
   if ((remote.ytSyncedAt || 0) > (out.ytSyncedAt || 0)) out.ytSyncedAt = remote.ytSyncedAt;
   if ((remote.ttSyncedAt || 0) > (out.ttSyncedAt || 0)) out.ttSyncedAt = remote.ttSyncedAt;
+  if (remote.emb) {
+    // Vingerafdrukken: pakketten samenvoegen; wat ouder is dan het laatste samengevoegde pakket valt weg.
+    if (!out.emb || out.emb.m !== remote.emb.m) { if (!out.emb || remote.emb.m === CLIP_M) out.emb = JSON.parse(JSON.stringify(remote.emb)); }
+    else {
+      out.emb.base = Math.max(out.emb.base || 0, remote.emb.base || 0);
+      for (const pk of remote.emb.packs) if (!out.emb.packs.some(x => x.n === pk.n)) out.emb.packs.push(pk);
+      out.emb.packs = out.emb.packs.filter(pk => pk.t >= out.emb.base);
+    }
+  }
   if (remote.collCheck && (!out.collCheck || remote.collCheck.at > out.collCheck.at)) out.collCheck = remote.collCheck;
   for (const c of remote.collections || []) if (!out.collections.includes(c)) out.collections.push(c);
   for (const [code, rp] of Object.entries(remote.posts || {})) {
@@ -448,7 +457,8 @@ async function unlock(pw, remember) {
   render();
   updateSyncUi();
   maybeAutoSync();
-  setTimeout(runColorAnalysis, 2500);
+  setTimeout(() => runColorAnalysis().then(runEmbedding), 2500);
+  if (state.db.emb) clipLoad().then(() => { if (!$('#screen').hidden && state.list[state.openIdx]) renderScreenExtras(state.list[state.openIdx]); });
   preloadYt();
   return true;
 }
@@ -973,7 +983,7 @@ async function runSync() {
     updateSyncUi();
     if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
     const y = scrollY; render(); scrollTo(0, y);
-    runColorAnalysis();
+    runColorAnalysis().then(runEmbedding);
   }
 }
 
@@ -1045,11 +1055,12 @@ function mountPlayer(crop, p, m, idx) {
           <button class="vp-b" data-act="play"></button>
           <span class="vp-t vp-cur">0:00</span>
           <span class="vp-gap"></span>
-          <button class="vp-b" data-act="rate" title="Snelheid">1×</button>
+          <button class="vp-b vp-loop" data-act="loop" title="Lus tussen in- en uitpunt (p)" hidden>lus</button>
+          <button class="vp-b" data-act="rate" title="Snelheid (- en =)"${it.frame === 'tt' ? ' hidden' : ''}>1×</button>
           <button class="vp-b" data-act="mute"></button>
           <span class="vp-t vp-left"></span>
         </div>
-        <div class="vp-bar" aria-label="Tijdlijn"><i class="vp-track"></i><i class="vp-buf"></i><i class="vp-fill"></i><span class="vp-tip"></span></div>
+        <div class="vp-bar" aria-label="Tijdlijn"><i class="vp-track"></i><i class="vp-buf"></i><i class="vp-range"></i><i class="vp-fill"></i><b class="vp-mk vp-in"></b><b class="vp-mk vp-out"></b><span class="vp-tip"></span></div>
       </div>`;
   } else {
     wrap.innerHTML = `<img class="full" alt="">`;
@@ -1121,9 +1132,52 @@ function mountPlayer(crop, p, m, idx) {
     cur: $('.vp-cur', wrap), left: $('.vp-left', wrap), fill: $('.vp-fill', wrap), buf: $('.vp-buf', wrap),
     bar: $('.vp-bar', wrap), tip: $('.vp-tip', wrap),
     play: $('[data-act=play]', wrap), mute: $('[data-act=mute]', wrap), rate: $('[data-act=rate]', wrap),
+    loop: $('[data-act=loop]', wrap), range: $('.vp-range', wrap), mkIn: $('.vp-in', wrap), mkOut: $('.vp-out', wrap),
   };
   const fmt = (t) => { t = Math.max(0, t || 0); return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; };
   const dur = () => (isFinite(v.duration) && v.duration) || it.dur || 0;
+  // In/uit-punten en lus, zoals in een montageprogramma. Per post en slide bewaard zolang de pagina open is.
+  const ioKey = p.code + '#' + idx;
+  const io = loopMem.get(ioKey) || { i: null, o: null, on: false };
+  loopMem.set(ioKey, io);
+  const span = () => {
+    const d = dur(), lo = io.i ?? 0, hi = io.o ?? d;
+    return hi > lo ? [lo, hi] : [0, d];
+  };
+  const paintIo = () => {
+    const d = dur(), has = io.i != null || io.o != null;
+    ui.loop.hidden = !has;
+    ui.loop.classList.toggle('on', has && io.on);
+    ui.loop.textContent = io.on && has ? 'lus aan' : 'lus';
+    const pos = (t) => d ? Math.min(100, t / d * 100) + '%' : '0%';
+    ui.mkIn.hidden = io.i == null; ui.mkOut.hidden = io.o == null;
+    if (io.i != null) ui.mkIn.style.left = pos(io.i);
+    if (io.o != null) ui.mkOut.style.left = pos(io.o);
+    ui.range.hidden = !has || !d;
+    if (has && d) { const [lo, hi] = span(); ui.range.style.left = pos(lo); ui.range.style.width = ((hi - lo) / d * 100) + '%'; }
+    wrap.classList.toggle('looping', has && io.on);
+  };
+  // Tijdens afspelen: voorbij het uitpunt (of het einde) terug naar het inpunt.
+  const keepInLoop = () => {
+    if (!io.on || (io.i == null && io.o == null)) return;
+    const [lo, hi] = span();
+    if (v.currentTime >= hi - 0.02 || v.currentTime < lo - 0.25) v.currentTime = lo;
+  };
+  const setIo = (k) => {
+    const t = v.currentTime;
+    io[k] = t;
+    if (io.i != null && io.o != null && io.o <= io.i) io[k === 'i' ? 'o' : 'i'] = null;   // uit vóór in: de andere vervalt
+    io.on = true;
+    paintIo();
+    toast(`${k === 'i' ? 'inpunt' : 'uitpunt'} ${fmtTc(t)}`, 1200);
+  };
+  player.io = {
+    set: setIo,
+    toggle: () => { if (io.i == null && io.o == null) { toast('Zet eerst een in- of uitpunt (i of o).', 1800); return; } io.on = !io.on; paintIo(); if (io.on && !v.paused) keepInLoop(); toast(io.on ? 'lus aan' : 'lus uit', 1000); },
+    clear: () => { io.i = io.o = null; io.on = false; paintIo(); toast('in- en uitpunt gewist', 1200); },
+    jump: (k) => { if (io[k] != null) { v.currentTime = io[k]; paint(); } },
+    state: io,
+  };
   const paint = () => {
     const d = dur();
     ui.cur.textContent = fmt(v.currentTime);
@@ -1137,9 +1191,10 @@ function mountPlayer(crop, p, m, idx) {
     wrap.classList.toggle('paused', v.paused);
   };
   let raf = 0;
-  const loop = () => { paint(); raf = requestAnimationFrame(loop); };
+  const loop = () => { keepInLoop(); paint(); raf = requestAnimationFrame(loop); };
   player.stop = () => cancelAnimationFrame(raf);
   v.addEventListener('play', () => { syncUi(); cancelAnimationFrame(raf); loop(); });
+  v.addEventListener('loadedmetadata', paintIo);
   v.addEventListener('pause', () => { syncUi(); cancelAnimationFrame(raf); paint(); });
   v.addEventListener('volumechange', syncUi);
   for (const ev of ['loadedmetadata', 'progress', 'seeked']) v.addEventListener(ev, paint);
@@ -1157,12 +1212,24 @@ function mountPlayer(crop, p, m, idx) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'play') togglePlay();
     else if (act === 'mute') { v.muted = !v.muted; rememberSound(v.muted); }
+    else if (act === 'loop') player.io.toggle();
     else if (act === 'rate') {
       const rates = [1, 0.5, 0.25, 2];
-      v.playbackRate = rates[(rates.indexOf(v.playbackRate) + 1) % rates.length];
-      ui.rate.textContent = v.playbackRate + '×';
+      setRate(rates[(rates.indexOf(v.playbackRate) + 1) % rates.length]);
     }
   });
+  const setRate = (r) => { v.playbackRate = r; ui.rate.textContent = String(r).replace('.', ',') + '×'; };
+  // Snelheid in stappen (- en =); TikTok kent geen snelheid.
+  player.rate = (d) => {
+    if (it.frame === 'tt') { toast('TikTok kan niet langzamer afspelen.', 1800); return; }
+    const steps = [0.25, 0.5, 1, 2];
+    let k = steps.indexOf(v.playbackRate);
+    if (k < 0) k = 2;
+    const r = steps[Math.max(0, Math.min(steps.length - 1, k + d))];
+    setRate(r);
+    toast(String(r).replace('.', ',') + '×', 900);
+  };
+  paintIo();
 
   const frac = (x) => { const r = ui.bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
   const seek = (x) => { const d = dur(); if (d) { v.currentTime = frac(x) * d; paint(); } };
@@ -1195,13 +1262,17 @@ function mountPlayer(crop, p, m, idx) {
   syncUi();
   v.play().catch(() => { v.muted = true; if (isMobile()) mobileSound = false; v.play().catch(syncUi); });
 }
+// In/uit-punten per post en slide (alleen zolang de pagina open is).
+const loopMem = new Map();
+const fmtTc = (t) => { t = Math.max(0, t || 0); const f = Math.floor((t % 1) * 30); return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}:${String(f).padStart(2, '0')}`; };
 // Geluidskeuze: desktop bewaart hem, mobiel onthoudt hem alleen in deze sessie (autoplay met geluid vraagt een tik).
 let mobileSound = false;
 function rememberSound(muted) { if (isMobile()) mobileSound = !muted; else store.set('muted', muted); }
 function setKeysHint(video, n) {
   const parts = [];
   if (n > 1) parts.push('pijl omhoog en omlaag vorige of volgende slide', `1 tot ${Math.min(n, 9)} direct naar een slide`);
-  if (video) parts.push('spatie of k afspelen', 'j en l 5 seconden terug of vooruit', 'komma en punt per frame', 'm geluid');
+  if (video) parts.push('spatie of k afspelen', 'j en l 5 seconden terug of vooruit', 'komma en punt per frame', 'm geluid',
+    'i en o in- en uitpunt (shift springt erheen)', 'p lus aan of uit', 'x punten wissen', '- en = langzamer of sneller');
   parts.push('pijl links en rechts vorige of volgende post');
   const el = $('#sKeys');
   el.textContent = parts.join(', ');
@@ -1239,6 +1310,12 @@ function playerKey(e) {
   else if (k === ',') { v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / 30); }
   else if (k === '.') { v.pause(); v.currentTime = v.currentTime + 1 / 30; }
   else if (k === 'm') { v.muted = !v.muted; rememberSound(v.muted); }
+  else if (k === 'i' && player.io) e.shiftKey ? player.io.jump('i') : player.io.set('i');
+  else if (k === 'o' && player.io) e.shiftKey ? player.io.jump('o') : player.io.set('o');
+  else if (k === 'p' && player.io) player.io.toggle();
+  else if (k === 'x' && player.io) player.io.clear();
+  else if ((k === '-' || k === '_') && player.rate) player.rate(-1);
+  else if ((k === '=' || k === '+') && player.rate) player.rate(1);
   else return false;
   e.preventDefault();
   player.wake?.();
@@ -1424,6 +1501,209 @@ async function runColorAnalysis() {
     markDirty();
     renderFacetsOnly();
   }
+}
+
+/* ---------- Lijkt op: beeldmodel (CLIP) + kleur ----------
+ * Een CLIP-model draait in de browser (Transformers.js, WebGPU of anders WASM) en maakt van elke thumbnail een
+ * vingerafdruk van 512 getallen. Lijken twee vingerafdrukken op elkaar (cosinus), dan lijken de beelden op elkaar.
+ * Het palet telt licht mee. Het tekstdeel van hetzelfde model maakt zoeken in (Engelse) woorden mogelijk.
+ * Opslag: versleutelde pakketten in thumbs/ (zelfde sleutel als de thumbnails), int8 per post. Niet in data.enc:
+ * dat zou ruim 1 MB groter worden, te veel voor localStorage. db.emb = {m, packs: [{n, t}], base}: een pakket ouder
+ * dan `base` zit al in het samengevoegde pakket van dat moment. Het model downloaden (eenmalig, ±300 MB, daarna
+ * in de cache van de browser) gebeurt alleen na inschakelen per browser (insp.clip); de pakketten lezen kan overal. */
+const CLIP_LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const CLIP_ID = 'Xenova/clip-vit-base-patch32';
+const CLIP_M = 'clip-b32-fp16';   // ander model of andere precisie = alle vingerafdrukken opnieuw
+const EMB_PACK = 200;             // posts per pakket (en per commit)
+const EMB_MAX_PACKS = 20;         // daarboven worden de pakketten samengevoegd
+const LIKE_N = 60;                // zoveel posts toont "meer zoals dit"
+const vis = { T: null, proc: null, vision: null, tok: null, text: null, vecs: new Map(), loaded: false, loading: null, running: false, stop: false, tq: new Map() };
+const clipOn = () => !!store.get('clip', false);
+async function clipLib() { return vis.T || (vis.T = await import(CLIP_LIB)); }
+async function clipModel(cls) {
+  const T = await clipLib();
+  const opts = { dtype: 'fp16', device: navigator.gpu ? 'webgpu' : 'wasm' };
+  try { return await T[cls].from_pretrained(CLIP_ID, opts); }
+  catch (e) { if (opts.device === 'wasm') throw e; return T[cls].from_pretrained(CLIP_ID, { ...opts, device: 'wasm' }); }
+}
+async function clipVision() {
+  if (!vis.vision) {
+    vis.proc = await (await clipLib()).AutoProcessor.from_pretrained(CLIP_ID);
+    vis.vision = await clipModel('CLIPVisionModelWithProjection');
+  }
+  return vis.vision;
+}
+function clipQuant(f) {
+  let mx = 0;
+  for (const x of f) mx = Math.max(mx, Math.abs(x));
+  return Int8Array.from(f, x => Math.round(x / (mx || 1) * 127));
+}
+function clipDeq(q) {
+  let s = 0;
+  for (const x of q) s += x * x;
+  s = Math.sqrt(s) || 1;
+  return Float32Array.from(q, x => x / s);
+}
+const clipCos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+const packName = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('');
+async function fetchEnc(name) {
+  const local = await thumbCacheGet(name);
+  if (local) return local;
+  const c = gh() || DEFAULT_GH;
+  const branch = c.branch || 'main';
+  let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
+  if (!r.ok && ghOk()) r = await fetch(`${ghUrl(c, `thumbs/${name}.bin`)}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json') });
+  if (!r.ok) { const e = new Error('pakket ' + r.status); e.status = r.status; throw e; }
+  const enc = await r.arrayBuffer();
+  thumbCachePut(name, enc);
+  return enc;
+}
+// Alle pakketten lezen (uit de cache van de browser waar dat kan). Geen model nodig.
+function clipLoad() {
+  if (vis.loaded) return Promise.resolve();
+  if (vis.loading) return vis.loading;
+  vis.loading = (async () => {
+    const e = state.db && state.db.emb;
+    if (e && e.m === CLIP_M) {
+      const gone = new Set();
+      await Promise.all(e.packs.map(async (pk) => {
+        try {
+          const obj = JSON.parse(td.decode(await decThumb(await fetchEnc(pk.n))));
+          if (obj.m !== CLIP_M) return;
+          for (const [code, b] of Object.entries(obj.e)) if (!vis.vecs.has(code)) vis.vecs.set(code, clipDeq(new Int8Array(unb64(b).buffer)));
+        } catch (err) { if (err.status === 404) gone.add(pk.n); }
+      }));
+      if (gone.size) e.packs = e.packs.filter(pk => !gone.has(pk.n));
+    }
+    vis.loaded = true;
+  })().finally(() => { vis.loading = null; });
+  return vis.loading;
+}
+async function saveEmbPack(entries, { base = false } = {}) {
+  const n = Object.keys(entries).length;
+  const enc = await encThumb(te.encode(JSON.stringify({ m: CLIP_M, e: entries })));
+  const name = packName();
+  await thumbCachePut(name, enc);
+  if (ghOk()) await ghLocked(() => ghCommitFiles([{ path: `thumbs/${name}.bin`, b64: b64(enc) }], `Beeldmodel: ${n} posts`));
+  const t = Date.now();
+  const e = state.db.emb;
+  if (base) { e.base = t; e.packs = []; }
+  e.packs.push({ n: name, t });
+  markDirty();
+}
+async function runEmbedding() {
+  if (vis.running || !state.db || !clipOn()) return;
+  vis.running = true; vis.stop = false;
+  const busy = () => sync.running || labeling.running || colorJob.running;
+  try {
+    if (!state.db.emb || state.db.emb.m !== CLIP_M) { state.db.emb = { m: CLIP_M, packs: [], base: 0 }; vis.vecs.clear(); vis.loaded = false; }
+    await clipLoad();
+    const todo = Object.values(state.db.posts).filter(p => p.thumb && !p.hidden && !vis.vecs.has(p.code));
+    if (todo.length) {
+      if (!busy()) progress(-1, 'beeldmodel laden (eenmalig ±300 MB)');
+      const vm = await clipVision();
+      let fresh = {}, done = 0;
+      const flush = async () => { if (Object.keys(fresh).length) { const f = fresh; fresh = {}; await saveEmbPack(f); } };
+      for (const p of todo) {
+        if (vis.stop || !clipOn()) break;
+        try {
+          const img = await vis.T.RawImage.fromURL(await thumbUrl(p.thumb));
+          const { image_embeds } = await vm(await vis.proc(img));
+          const q = clipQuant(image_embeds.data);
+          vis.vecs.set(p.code, clipDeq(q));
+          fresh[p.code] = b64(new Uint8Array(q.buffer));
+        } catch { /* thumbnail nu niet bereikbaar: volgende keer opnieuw */ }
+        done++;
+        if (!busy()) progress(done / todo.length, `beeldmodel ${done} van ${todo.length}`);
+        if (Object.keys(fresh).length >= EMB_PACK) await flush();
+      }
+      await flush();
+    }
+    // Te veel kleine pakketten: alles in één nieuw pakket (de oude bestanden blijven in de repo staan).
+    if (state.db.emb.packs.length > EMB_MAX_PACKS) {
+      const all = {};
+      for (const [code, v] of vis.vecs) if (state.db.posts[code]) all[code] = b64(new Uint8Array(clipQuant(v).buffer));
+      await saveEmbPack(all, { base: true });
+    }
+  } catch (e) {
+    toast('Beeldmodel: ' + e.message, 8000);
+  } finally {
+    vis.running = false;
+    if (!busy()) progress(null);
+    updateClipUi();
+    if (state.like || state.vq) render();
+    else if (!$('#screen').hidden && state.list[state.openIdx]) renderScreenExtras(state.list[state.openIdx]);
+  }
+}
+// Tekstzoekopdracht (Engels) als vingerafdruk; het tekstmodel wordt pas bij de eerste zoekopdracht geladen.
+async function clipTextVec(q) {
+  if (vis.tq.has(q)) return vis.tq.get(q);
+  if (!vis.text) {
+    progress(-1, 'tekstmodel laden (eenmalig)');
+    try {
+      vis.tok = await (await clipLib()).AutoTokenizer.from_pretrained(CLIP_ID);
+      vis.text = await clipModel('CLIPTextModelWithProjection');
+    } finally { progress(null); }
+  }
+  const { text_embeds } = await vis.text(vis.tok([q], { padding: true, truncation: true }));
+  const v = clipDeq(Array.from(text_embeds.data));
+  vis.tq.set(q, v);
+  return v;
+}
+// Kleur: gemiddeld kleinste OKLab-afstand tussen de paletten, als 0..1.
+const palLab = new Map();
+function labsOf(p) {
+  let l = palLab.get(p.code);
+  if (!l) { l = (p.pal || []).map(h => oklab(parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16))); palLab.set(p.code, l); }
+  return l;
+}
+function palSim(a, b) {
+  const A = labsOf(a), B = labsOf(b);
+  if (!A.length || !B.length) return 0;
+  const near = (X, Y) => X.reduce((s, x) => s + Math.min(...Y.map(y => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]))), 0) / X.length;
+  return Math.max(0, 1 - (near(A, B) + near(B, A)) / 2 / 0.25);
+}
+// Score per post: beeld (cosinus) plus een beetje kleur. Bron bovenaan.
+function rankLike(arr) {
+  const src = state.db.posts[state.like], v = vis.vecs.get(state.like);
+  if (!src || !v) return [];
+  return arr.filter(p => p.code !== state.like && vis.vecs.has(p.code))
+    .map(p => [p, clipCos(v, vis.vecs.get(p.code)) + 0.12 * palSim(src, p)])
+    .sort((a, b) => b[1] - a[1]).slice(0, LIKE_N).map(x => x[0])
+    .reduce((out, p) => (out.push(p), out), [src]);
+}
+function rankText(arr) {
+  const v = vis.tq.get(state.vq);
+  if (!v) return [];
+  return arr.filter(p => vis.vecs.has(p.code)).map(p => [p, clipCos(v, vis.vecs.get(p.code))])
+    .sort((a, b) => b[1] - a[1]).slice(0, LIKE_N).map(x => x[0]);
+}
+function needClip() {
+  // Na herladen met ?s= of ?v= in de URL: eerst de pakketten (en het tekstmodel) laden, dan opnieuw tekenen.
+  if ((state.like || state.vq) && !vis.loaded) { clipLoad().then(render); return true; }
+  if (state.vq && !vis.tq.has(state.vq)) { clipTextVec(state.vq).then(render, (e) => toast('Zoeken op beeld: ' + e.message)); return true; }
+  return false;
+}
+function likeFromScreen(code) {
+  fromHistory = true; closeScreen(false); fromHistory = false;
+  history.replaceState(navState(), '', navUrl(navState()));
+  state.like = code; state.vq = null;
+  pushNav(); render(); scrollTo({ top: 0 });
+}
+async function searchByImage(q) {
+  try { await clipLoad(); await clipTextVec(q); }
+  catch (e) { toast('Zoeken op beeld: ' + e.message); return; }
+  state.vq = q; state.like = null; state.q = ''; $('#q').value = '';
+  pushNav(); render(); scrollTo({ top: 0 });
+}
+function updateClipUi() {
+  const el = $('#clipStatus');
+  if (!el || !state.db) return;
+  const all = Object.values(state.db.posts).filter(p => p.thumb && !p.hidden).length;
+  const have = Object.values(state.db.posts).filter(p => p.thumb && !p.hidden && vis.vecs.has(p.code)).length;
+  el.textContent = (clipOn() ? 'Aan in deze browser. ' : 'Uit in deze browser. ')
+    + (vis.loaded ? `${have} van ${all} posts hebben een vingerafdruk.` : '') + (vis.running ? ' Bezig…' : '');
+  $('#clipToggle').textContent = clipOn() ? 'zet uit in deze browser' : 'schakel in';
 }
 
 /* ---------- AI-labels (Claude) ----------
@@ -1666,12 +1946,17 @@ function renderActive() {
     ...(state.tag ? [[`#${state.tag}`, 'tag', state.tag]] : []),
     ...state.cf.map(c => [c, 'cf', c]),
     ...state.lf.map(k => [displayLabel(k), 'lf', k]),
+    ...(state.like ? [[`lijkt op ${state.db.posts[state.like] ? who(state.db.posts[state.like]) : state.like}`, 'like', '1']] : []),
+    ...(state.vq ? [[`beeld: „${state.vq}”`, 'vq', '1']] : []),
   ];
-  el.hidden = !chips.length;
+  // Zoekterm en beeldmodel aanwezig: aanbieden om op beeld te zoeken (CLIP verstaat Engels).
+  const offer = state.q.trim() && !state.vq && (vis.vecs.size || clipOn())
+    ? `<button class="text" data-vq-go="1" title="zoekt in de beelden zelf; werkt het best in het Engels">zoek „${esc(state.q.trim())}” op beeld</button>` : '';
+  el.hidden = !chips.length && !offer;
   $('#btnFilters').textContent = chips.length ? `filters (${chips.length})` : 'filters';
   el.innerHTML = chips.map(([label, kind, val]) =>
     `<button class="chip-x" data-rm-${kind}="${esc(val)}" title="filter weghalen">${kind === 'cf' && SWATCH[val] ? `<i style="--c:${SWATCH[val]}"></i>` : ''}${esc(label)} <span aria-hidden="true">×</span></button>`).join('')
-    + (chips.length > 1 ? '<button class="text" data-clear="1">wis alles</button>' : '');
+    + (chips.length > 1 ? '<button class="text" data-clear="1">wis alles</button>' : '') + offer;
 }
 function toggleIn(arr, v) { const i = arr.indexOf(v); if (i >= 0) arr.splice(i, 1); else arr.push(v); }
 function onFacetClick(e) {
@@ -1694,8 +1979,11 @@ function onFacetClick(e) {
 function onActiveClick(e) {
   const t = e.target.closest('button');
   if (!t) return;
-  if (t.dataset.clear) { state.cf = []; state.lf = []; state.tag = null; }
+  if (t.dataset.vqGo) { searchByImage(state.q.trim()); return; }
+  if (t.dataset.clear) { state.cf = []; state.lf = []; state.tag = null; state.like = null; state.vq = null; }
   else if (t.dataset.rmTag != null) state.tag = null;
+  else if (t.dataset.rmLike) state.like = null;
+  else if (t.dataset.rmVq) state.vq = null;
   else if (t.dataset.rmCf) toggleIn(state.cf, t.dataset.rmCf);
   else if (t.dataset.rmLf) toggleIn(state.lf, t.dataset.rmLf);
   else return;
@@ -1718,6 +2006,8 @@ function renderScreenExtras(p) {
     : '';
   $('#sPal').innerHTML = (p.pal || []).map(h => `<button class="pal-sw" style="--c:${h}" data-hex="${h}" title="kopieer ${h}" aria-label="kopieer kleur ${h}"></button>`).join('')
     + (p.cl || []).filter(c => SWATCH[c] || TONES.includes(c)).map(c => `<button class="text" data-sf="cf" data-v="${c}">${c}</button>`).join('');
+  $('#sLike').innerHTML = vis.vecs.has(p.code)
+    ? `<button class="text" data-like="${esc(p.code)}">meer zoals dit <kbd>s</kbd></button>` : '';
   const ai = p.ai || {};
   $('#sLabels').innerHTML = GROUPS.filter(([g]) => g !== 'a').map(([g]) => (ai[g] || []).map(v =>
     `<button class="text" data-sf="lf" data-v="${esc(g + ':' + v)}">${esc(v)}</button>`).join('')).join('');
@@ -2044,7 +2334,7 @@ async function syncYouTube() {
     updateSyncUi();
     if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
     const y = scrollY; render(); scrollTo(0, y);
-    runColorAnalysis();
+    runColorAnalysis().then(runEmbedding);
   }
 }
 // Eén knop voor alles: eerst YouTube-inloggen (moet direct na de klik, anders blokkeert de browser de pop-up).
@@ -2253,6 +2543,10 @@ function computeList() {
   if (state.tag) arr = arr.filter(p => p.tags.includes(state.tag));
   if (state.cf.length || state.lf.length) arr = arr.filter(passesFacets);
   if (terms.length) arr = arr.filter(p => { const hay = hayOf(p); return terms.every(t => hay.includes(t)); });
+  if (state.like || state.vq) {
+    if (needClip()) return [];
+    return state.like ? rankLike(arr) : rankText(arr);
+  }
   const by = {
     new: (a, b) => (b.savedAt || 0) - (a.savedAt || 0),
     old: (a, b) => (a.savedAt || 0) - (b.savedAt || 0),
@@ -2451,7 +2745,11 @@ function render() {
   if (!state.list.length) {
     empty.hidden = false;
     empty.innerHTML = Object.keys(state.db.posts).length
-      ? `<h2>Niets gevonden</h2><p>Geen posts met ${state.q ? `„${esc(state.q)}”` : 'deze filters'}${state.cf.length || state.lf.length || state.tag ? ' en de gekozen filters' : ''} in ${esc(viewName())}.</p>
+      ? (state.like || state.vq) && (vis.loading || !vis.loaded || (state.vq && !vis.tq.has(state.vq)))
+        ? '<h2>Beeldmodel laden…</h2>'
+      : state.like && !vis.vecs.has(state.like)
+        ? '<h2>Nog geen vingerafdruk</h2><p>Deze post heeft nog geen vingerafdruk van het beeldmodel.</p>'
+      : `<h2>Niets gevonden</h2><p>Geen posts met ${state.q ? `„${esc(state.q)}”` : 'deze filters'}${state.cf.length || state.lf.length || state.tag ? ' en de gekozen filters' : ''} in ${esc(viewName())}.</p>
          ${state.cf.length || state.lf.length || state.tag ? '<p><button class="text" data-clear="1" onclick="state.cf=[];state.lf=[];state.tag=null;pushNav();render()">wis de filters</button></p>' : ''}`
       : `<h2>Nog leeg</h2><p>Sleep je Instagram-export (.zip) hierheen, of kies <b>importeer</b> linksonder.
          Vraag de export aan via Accountcentrum → Je informatie downloaden → Opgeslagen → JSON.</p>`;
@@ -2490,8 +2788,8 @@ function hidePeek() { clearTimeout(peekTimer); $('#peek').hidden = true; }
  * Elke collectie, tag of weergave is een stap in de browsergeschiedenis, net als een geopende post.
  * Zo gaat de terugknop (ook de veeggebaar op mobiel) naar de vorige stap in plaats van de site uit. */
 let fromHistory = false;
-const navState = () => ({ view: state.view, tag: state.tag, mode: state.mode, cf: [...state.cf], lf: [...state.lf] });
-const navKey = (st) => JSON.stringify([st.view || 'all', st.tag || null, st.mode || '', st.cf || [], st.lf || []]);
+const navState = () => ({ view: state.view, tag: state.tag, mode: state.mode, cf: [...state.cf], lf: [...state.lf], like: state.like, vq: state.vq });
+const navKey = (st) => JSON.stringify([st.view || 'all', st.tag || null, st.mode || '', st.cf || [], st.lf || [], st.like || null, st.vq || null]);
 function navUrl(st, code) {
   const q = new URLSearchParams();
   if (st.view && st.view !== 'all') q.set('c', st.view);
@@ -2499,6 +2797,8 @@ function navUrl(st, code) {
   if (st.mode === 'index') q.set('m', 'index');
   if (st.cf && st.cf.length) q.set('k', st.cf.join(','));
   if (st.lf && st.lf.length) q.set('l', st.lf.join('|'));
+  if (st.like) q.set('s', st.like);
+  if (st.vq) q.set('v', st.vq);
   const qs = q.toString();
   return location.pathname + (qs ? '?' + qs : '') + (code ? '#' + code : '');
 }
@@ -2516,6 +2816,8 @@ function initNav() {
   if (q.get('m') === 'index') state.mode = 'index';
   if (q.get('k')) state.cf = q.get('k').split(',').filter(Boolean);
   if (q.get('l')) state.lf = q.get('l').split('|').filter(Boolean);
+  state.like = q.get('s') || null;
+  state.vq = q.get('v') || null;
   history.replaceState(navState(), '', navUrl(navState()));
 }
 window.addEventListener('popstate', (e) => {
@@ -2527,6 +2829,7 @@ window.addEventListener('popstate', (e) => {
     if (!$('#screen').hidden && !st.post) closeScreen(!changed);
     state.view = st.view || 'all'; state.tag = st.tag || null;
     state.cf = [...(st.cf || [])]; state.lf = [...(st.lf || [])];
+    state.like = st.like || null; state.vq = st.vq || null;
     if (st.mode) state.mode = st.mode;
     store.set('view', state.view);
     if (changed) { render(); scrollTo({ top: 0 }); }
@@ -2761,6 +3064,7 @@ function openSettings() {
   $('#aiKey').value = store.get('ak', '');
   $('#aiMsg').textContent = '';
   updateLabelUi();
+  updateClipUi();
   $('#settings').showModal();
 }
 function readGhForm() {
@@ -2873,6 +3177,7 @@ function bind() {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
     if (!$('#screen').hidden) {
       if (e.key === 'Escape') { e.preventDefault(); if (typing) document.activeElement.blur(); else closeScreen(); }
+      else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 's' && vis.vecs.has(state.list[state.openIdx]?.code)) { e.preventDefault(); likeFromScreen(state.list[state.openIdx].code); }
       else if (!typing && !e.metaKey && !e.ctrlKey && playerKey(e)) { /* afgehandeld door de speler */ }
       else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && slideKey(e)) { e.preventDefault(); }
       else if (!typing && e.key === 'ArrowLeft' && state.openIdx > 0) openPost(state.openIdx - 1);
@@ -2908,13 +3213,19 @@ function bind() {
     store.set('mcols', n); setMCols(n);
   });
   $('#screen').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-sf], [data-hex]');
+    const b = e.target.closest('[data-sf], [data-hex], [data-like]');
     if (!b) return;
+    if (b.dataset.like) { likeFromScreen(b.dataset.like); return; }
     if (b.dataset.hex) {
       try { await navigator.clipboard.writeText(b.dataset.hex); toast(`${b.dataset.hex} gekopieerd.`); } catch { toast('Kopiëren lukte niet.'); }
       return;
     }
     filterFromScreen(b.dataset.sf, b.dataset.v);
+  });
+  // Beeldmodel
+  $('#clipToggle').addEventListener('click', () => {
+    if (clipOn()) { store.del('clip'); vis.stop = true; updateClipUi(); return; }
+    store.set('clip', true); updateClipUi(); $('#settings').close(); runEmbedding();
   });
   // AI-labels
   $('#aiRun').addEventListener('click', () => { $('#settings').close(); runLabeling(); });

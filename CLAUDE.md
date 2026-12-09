@@ -20,12 +20,12 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
   - Bij een conflict (409/422) wordt eerst samengevoegd met `mergeInto()` en daarna opnieuw geprobeerd.
   - De sync commit thumbnails en `data.enc` samen in één commit via de Git Data API (`ghCommitFiles`, batches van 40).
   - Alle schrijfacties naar GitHub lopen via `ghLocked()`, zodat ze nooit tegelijk lopen.
-- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `cacheSha` (blob-sha van `cache`; `ghGet` slaat de download van 2+ MB over als die gelijk is aan de sha op GitHub; alleen gezet via `setCache` en alleen als bewaren lukte), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels).
+- `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `cacheSha` (blob-sha van `cache`; `ghGet` slaat de download van 2+ MB over als die gelijk is aan de sha op GitHub; alleen gezet via `setCache` en alleen als bewaren lukte), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels), `clip` (beeldmodel aan in deze browser).
 - Alles in `localStorage` is per browser én per origin: localhost:8765 en de live site hebben elk een eigen token en cache. De database en thumbnails zelf staan in de repo en zijn op elk apparaat gelijk, inclusief `syncedAt`. Syncen kan alleen in een desktopbrowser met de extensie; op mobiel alleen kijken (en met token tags/notities opslaan).
 
 ## Datamodel (ontsleuteld)
 ```js
-db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt, ttSyncedAt, collCheck }
+db = { v: 1, posts: { [code]: Post }, collections: [naam...], tk, emb /* beeldmodel-pakketten */, syncedAt, updatedAt, ytClient /* Google OAuth client-ID */, ytSyncedAt, ttSyncedAt, collCheck }
 Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collections: [], tags: [], note,
          hidden, gone, thumb /* naam in thumbs/ */, w, h, dur, mt /* media_type, 8 = carousel */, n /* aantal slides */, addedAt, editedAt,
          audio /* {artist, title, original} */, cl /* kleurnamen + toon */, pal /* hex-palet */, ck /* sorteersleutel kleur */, cv /* versie kleuranalyse */,
@@ -54,7 +54,9 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
   - De iframe wordt pas 1 seconde na `MEASURE` zichtbaar, om witte vlakken te voorkomen (het beeld in de embed laadt na de meting).
 - **Weergaven**: wall (tegels in 9:16 met 2px naad, 3 tot 10 kolommen) en index (tekstlijst met een preview bij hover).
 - **Speler** (`setupStage`/`mountPlayer`): met extensie een eigen `<video>` met een verse video-URL uit `media`-info. Er is een tijdlijn (scrubben, hover-tijd, resterende tijd), snelheid, geluid en carousel-bolletjes.
-  - Sneltoetsen: k of spatie, j en l (±5 s), komma en punt (frame), m (geluid), ← → (vorige/volgende post), Esc. Carousels: ↑ ↓ vorige/volgende slide (zoals knippunten in Premiere/Resolve), 1–9 direct naar een slide, klikvlakken links/rechts op het beeld, vegen op touch, teller rechtsboven, buren worden voorgeladen. Op de wall krijgen carousels een markering met het aantal slides. De sneltoetstekst onder de notitie past zich aan (`setKeysHint`).
+  - Sneltoetsen: k of spatie, j en l (±5 s), komma en punt (frame), m (geluid), ← → (vorige/volgende post), Esc.
+  - In/uit-lus (9 dec 2026): i en o zetten in- en uitpunt (shift+i/o springt erheen), p zet de lus aan/uit, x wist. Zetten zet de lus aan; uit vóór in laat het andere punt vervallen. Tijdens afspelen springt `keepInLoop` (in de rAF-lus) bij het uitpunt terug naar in. Op de tijdlijn `.vp-range` en haken `.vp-in`/`.vp-out`; knop "lus" verschijnt zodra er een punt is. Punten per post+slide in `loopMem` (alleen zolang de pagina open is). Werkt ook bij YouTube (FrameMedia interpoleert `currentTime`).
+  - Snelheid: - en = door 0,25/0,5/1/2 (knop blijft 1 → 0,5 → 0,25 → 2). Per video weer 1×. TikTok heeft geen snelheid: de knop is daar verborgen. Test: `tests/player.test.mjs` (zelfgemaakte webm via MediaRecorder). Carousels: ↑ ↓ vorige/volgende slide (zoals knippunten in Premiere/Resolve), 1–9 direct naar een slide, klikvlakken links/rechts op het beeld, vegen op touch, teller rechtsboven, buren worden voorgeladen. Op de wall krijgen carousels een markering met het aantal slides. De sneltoetstekst onder de notitie past zich aan (`setKeysHint`).
   - Zonder extensie, of als de video niet laadt: de embed.
 - **Zoeken en filters**: `hayOf(p)` is een gecachte zoekstring per post (account, caption, notitie, tags, collecties, kleuren, muziek, AI-labels). Die wordt leeggemaakt bij `markDirty`. Elk zoekwoord moet voorkomen.
   - Filters staan in `state.cf` (kleuren en tonen) en `state.lf` (labels als `groep:waarde`, groepen f/t/m/l/s en a = muziekartiest). Alle filters moeten tegelijk kloppen. De zijbalk toont inklapbare groepen (`renderFacets`), en boven de wall staan chips met de actieve filters (`#active`). In de URL: `?k=blauw,warm&l=m:moody|a:bonobo`, ook in de geschiedenis.
@@ -70,6 +72,12 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
   - Model `claude-opus-5-5` met effort `low`, structured output (`json_schema` met vaste woordenlijsten in `TAXO`), en `fallbacks: 'default'` met beta `server-side-fallback-2026-07-01`.
   - 6 beelden per verzoek, 3 tegelijk. Voor het starten vraagt een `confirm` om akkoord, met een kostenschatting (ongeveer $0,005 per post, dus ruim $5 voor alles). Een weigering levert lege labels op. Bij 401/403 stopt het labelen.
   - Niet getest met een echte sleutel, alleen met een nagebootste client.
+- **Meer zoals dit** (9 dec 2026, blok "Lijkt op" in `app.js`): CLIP (`Xenova/clip-vit-base-patch32`, fp16) via Transformers.js 4.3.2 van jsdelivr, in de browser (WebGPU, anders WASM; WebGPU ±40 ms per beeld). q8 week te veel af (cos ±0,9 met fp16), dus overal fp16.
+  - Per browser inschakelen in instellingen (`insp.clip`, model ±300 MB eenmalig, cache van de browser). `runEmbedding` draait na de kleuranalyse (na ontgrendelen en sync) voor posts zonder vingerafdruk. Uitzetten stopt de lopende run (`vis.stop`).
+  - Opslag: **niet** in `data.enc` (zou >1 MB groeien, te veel voor localStorage). Pakketten van max 200 posts, versleuteld met `encThumb`, in `thumbs/<willekeurig 24 hex>.bin` (`{m, e: {code: base64 int8[512]}}`), elk in een eigen commit. `db.emb = {m: CLIP_M, packs: [{n, t}], base}`; bij > 20 pakketten één samengevoegd pakket met `base` = nu (oude bestanden blijven in de repo). `mergeInto`: unie van pakketten, pakketten ouder dan `base` vallen weg; 404 → pakket uit de lijst. Pakketten lezen (`clipLoad`) kan op elk apparaat zonder model, ook mobiel.
+  - Rangschikken: cosinus + 0,12 × paletovereenkomst (`palSim`, OKLab), bron bovenaan, top 60 (`LIKE_N`). Filters, collectie en zoekterm gelden eerst. `state.like` (URL `?s=code`) en `state.vq` (URL `?v=tekst`, zoeken op beeld, Engels; tekstmodel pas bij de eerste zoekopdracht) negeren de sortering. Chips "lijkt op …" en "beeld: „…”" in `#active`; daar ook de knop "zoek „q” op beeld" bij een zoekterm.
+  - Speler: knop "meer zoals dit" (`#sLike`) en toets `s`, alleen als de post een vingerafdruk heeft. Let op: de naam `clip` is al een tekstfunctie; het modelobject heet `vis`.
+  - Getest: lokaal met 18 YouTube-thumbnails (echt model, zonder GitHub-token) en `tests/like.test.mjs`. Het committen van pakketten naar GitHub is niet echt getest.
 - **Voortgang**: `progress(frac, label)` toont een dunne balk bovenin (−1 = onbepaald). Wordt gebruikt bij import (uitpakken, verwerken, opslaan) en sync.
 - **Geschiedenis**: een collectie, tag of weergave doet `pushState` (`?c=…&t=…&m=index`), een geopende post voegt `#code` toe. De terugknop sluit de speler en gaat daarna naar de vorige collectie. `fromHistory` voorkomt dubbele stappen.
 
@@ -142,7 +150,9 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
   - `cache` (thumbnail- en data.enc-cache, TikTok-geluid);
-  - `color` (kleuranalyse met nagemaakte beelden, sorteren op kleur).
+  - `color` (kleuranalyse met nagemaakte beelden, sorteren op kleur);
+  - `like` (meer zoals dit, zonder echt model);
+  - `player` (in/uit-lus en snelheid).
 
   De repo is publiek: gebruik in fixtures nooit echte accounts, video-id's of collecties van Michiel. `node tests/screenshot.mjs <map>` maakt screenshots van de wall.
 - **Lokaal testen**: zet in `.claude/launch.json` van de sessie een python `http.server` op poort 8765 met `-d` naar deze map.

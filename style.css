@@ -348,6 +348,13 @@ body.locked .needs-unlock { display: none; }
 .vp-track { background: rgba(255,255,255,.14); }
 .vp-buf { background: rgba(255,255,255,.22); transform: scaleX(0); }
 .vp-fill { background: var(--ink); transform: scaleX(0); }
+.vp-bar i.vp-range { right: auto; transform: none; background: rgba(255,255,255,.38); }
+.vp-mk { position: absolute; bottom: -3px; width: 1px; height: 11px; background: var(--ink); pointer-events: none; }
+.vp-mk[hidden], .vp-range[hidden] { display: none; }
+.vp-in::after, .vp-out::after { content: ''; position: absolute; top: 0; width: 4px; height: 1px; background: var(--ink); }
+.vp-in::after { left: 0; }
+.vp-out::after { right: 0; }
+.vp-loop.on { opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
 .vp-bar:hover i, .vp.scrub .vp-bar i { height: 5px; }
 .vp-tip {
   position: absolute; bottom: 12px; translate: -50% 0; font-size: 11px; font-variant-numeric: tabular-nums;
