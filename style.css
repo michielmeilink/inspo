@@ -208,6 +208,10 @@ textarea.line { resize: vertical; line-height: 1.5; }
 .owner:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 #sColls { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 #sColls button { color: var(--dim); }
+.auto-coll { display: inline-flex; align-items: baseline; gap: 2px; }
+.auto-coll sup { font-size: 9px; margin-left: 2px; opacity: .7; }
+.auto-coll .ax { opacity: .5; padding: 0 2px; }
+.auto-coll .ax:hover { opacity: 1; color: var(--ink); }
 .caption {
   margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: #b9b8b2; white-space: pre-wrap;
   max-height: 30vh; overflow-y: auto; padding-right: 6px;

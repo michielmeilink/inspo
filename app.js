@@ -181,7 +181,7 @@ function mergeInto(out, remote) {
     for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen', 'slides', 'photo', 'ttk']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
-      lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.editedAt = rp.editedAt;
+      lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.acNo = rp.acNo || []; lp.editedAt = rp.editedAt;
     }
   }
   return out;
@@ -458,7 +458,7 @@ async function unlock(pw, remember) {
   updateSyncUi();
   maybeAutoSync();
   setTimeout(() => runColorAnalysis().then(runEmbedding), 2500);
-  if (state.db.emb) clipLoad().then(() => { if (!$('#screen').hidden && state.list[state.openIdx]) renderScreenExtras(state.list[state.openIdx]); });
+  if (state.db.emb) clipLoad().then(() => { if (!$('#screen').hidden && state.list[state.openIdx]) renderScreenExtras(state.list[state.openIdx]); runAuto(); });
   preloadYt();
   return true;
 }
@@ -714,7 +714,7 @@ function updateSyncUi() {
   if (y && state.db) {
     const n = Object.values(state.db.posts).filter(p => p.src === 'yt').length;
     y.textContent = !ytClientId() ? 'Nog niet gekoppeld.'
-      : `Gekoppeld. ${n} video's${state.db.ytSyncedAt ? `, laatste sync ${fmtDate(state.db.ytSyncedAt, true)}` : ', nog niet gesynct'}.`;
+      : `Gekoppeld. ${n} video's${state.db.ytSyncedAt ? `, laatste sync ${fmtDate(state.db.ytSyncedAt, true)}` : ', nog niet gesynct'}.` + autoStatus();
   }
   const cs = $('#cStatus');
   if (cs) cs.innerHTML = state.db ? collCheckHtml(state.db.collCheck) : '';
@@ -1316,7 +1316,7 @@ function rememberSound(muted) { if (isMobile()) mobileSound = !muted; else store
 function setKeysHint(video, n) {
   const parts = [];
   if (n > 1) parts.push('pijl omhoog en omlaag vorige of volgende slide', `1 tot ${Math.min(n, 9)} direct naar een slide`);
-  if (video) parts.push('k of spatie afspelen of pauze', 'l vooruit en j achteruit (nog eens = sneller)', '3 en 4 frame terug of vooruit', 'm geluid',
+  if (video) parts.push('k of spatie afspelen of pauze', 'l vooruit en j achteruit (nog eens = sneller)', '3 en 4 frame terug of vooruit', '1 en 2 tien frames terug of vooruit', 'm geluid',
     'i en o in- en uitpunt (shift springt erheen)', 'p lus aan of uit', 'x punten wissen', '- en = langzamer of sneller');
   parts.push('pijl links en rechts vorige of volgende post');
   const el = $('#sKeys');
@@ -1358,6 +1358,8 @@ function playerKey(e) {
   else if (k === 'l' && player.shuttle) player.shuttle(1);
   else if (k === '3' || k === ',') { player.stopRev?.(); v.pause(); v.currentTime = Math.max(0, v.currentTime - 1 / 30); }
   else if (k === '4' || k === '.') { player.stopRev?.(); v.pause(); v.currentTime = v.currentTime + 1 / 30; }
+  else if (k === '1') { player.stopRev?.(); v.pause(); v.currentTime = Math.max(0, v.currentTime - 10 / 30); }
+  else if (k === '2') { player.stopRev?.(); v.pause(); v.currentTime = v.currentTime + 10 / 30; }
   else if (k === 'm') { v.muted = !v.muted; rememberSound(v.muted); }
   else if (k === 'i' && player.io) e.shiftKey ? player.io.jump('i') : player.io.set('i');
   else if (k === 'o' && player.io) e.shiftKey ? player.io.jump('o') : player.io.set('o');
@@ -1379,7 +1381,7 @@ function hayOf(p) {
   let h = hayCache.get(p.code);
   if (h == null) {
     const a = p.ai || {};
-    h = [p.owner, p.caption, p.note, p.code, typeLabel[p.type], SRC_NAME[srcOf(p)], ...p.tags, ...p.collections, ...(p.cl || []),
+    h = [p.owner, p.caption, p.note, p.code, typeLabel[p.type], SRC_NAME[srcOf(p)], ...p.tags, ...p.collections, ...autoColls(p), ...(p.cl || []),
       p.audio && p.audio.artist, p.audio && p.audio.title, p.audio && p.audio.original ? 'original audio' : '',
       ...(a.f || []), ...(a.t || []), ...(a.m || []), ...(a.l || []), ...(a.s || [])]
       .filter(Boolean).join(' ').toLowerCase();
@@ -1680,6 +1682,7 @@ async function runEmbedding() {
     vis.running = false;
     if (!busy()) progress(null);
     updateClipUi();
+    runAuto();
     if (state.like || state.vq) render();
     else if (!$('#screen').hidden && state.list[state.openIdx]) renderScreenExtras(state.list[state.openIdx]);
   }
@@ -1753,6 +1756,100 @@ function updateClipUi() {
   el.textContent = (clipOn() ? 'Aan in deze browser. ' : 'Uit in deze browser. ')
     + (vis.loaded ? `${have} van ${all} posts hebben een vingerafdruk.` : '') + (vis.running ? ' Bezig…' : '');
   $('#clipToggle').textContent = clipOn() ? 'zet uit in deze browser' : 'schakel in';
+}
+
+/* ---------- Automatisch indelen: YouTube-video's in je eigen collecties ----------
+ * Elke YouTube-video komt in de collectie(s) waar de meest gelijkende Instagram- en TikTok-posts in staan (beeldmodel,
+ * k dichtstbijzijnde buren, stemmen gewogen naar gelijkenis). De grens stelt zichzelf af: we doen hetzelfde met een
+ * steekproef van je eigen, al ingedeelde posts (zonder de post zelf) en kiezen de laagste grens waarbij ±80% klopt.
+ * Niets gaat terug naar YouTube en p.collections blijft onaangeroerd; de uitkomst wordt per apparaat berekend.
+ * p.acNo = collecties die je met × hebt weggehaald (telt als bewerking, editedAt). */
+const AUTO_K = 15, AUTO_MIN_COLL = 8, AUTO_MAX = 2, AUTO_PREC = 0.8, AUTO_SAMPLE = 400;
+const auto = { pred: new Map(), thr: Infinity, prec: null, cover: null, n: 0, key: '', busy: null };
+function autoColls(p) {
+  const pr = p.src === 'yt' && auto.pred.get(p.code);
+  if (!pr) return [];
+  return pr.filter(([c, x]) => x >= auto.thr && !p.collections.includes(c) && !(p.acNo || []).includes(c)).map(([c]) => c);
+}
+const inColl = (p, c) => p.collections.includes(c) || autoColls(p).includes(c);
+function autoVote(v, refs, self, eligible) {
+  const top = [];   // [gelijkenis, post], oplopend
+  for (const r of refs) {
+    if (r === self) continue;
+    const x = clipCos(v, r.v);
+    if (top.length < AUTO_K || x > top[0][0]) {
+      if (top.length >= AUTO_K) top.shift();
+      let i = 0;
+      while (i < top.length && top[i][0] < x) i++;
+      top.splice(i, 0, [x, r.p]);
+    }
+  }
+  let tot = 0;
+  const sc = new Map();
+  for (const [x, q] of top) {
+    const w = Math.max(0, x);
+    tot += w;
+    for (const c of q.collections) if (eligible.has(c)) sc.set(c, (sc.get(c) || 0) + w);
+  }
+  return [...sc].map(([c, x]) => [c, x / (tot || 1)]).sort((a, b) => b[1] - a[1]).slice(0, AUTO_MAX);
+}
+const yieldUi = () => new Promise(r => setTimeout(r, 0));
+function runAuto() {
+  if (auto.busy) return auto.busy;
+  auto.busy = (async () => {
+    if (!state.db || !vis.vecs.size) return;
+    const all = visiblePosts();
+    const yts = all.filter(p => p.src === 'yt' && vis.vecs.has(p.code));
+    const refs = all.filter(p => p.src !== 'yt' && p.collections.length && vis.vecs.has(p.code)).map(p => ({ p, v: vis.vecs.get(p.code) }));
+    const size = new Map();
+    for (const r of refs) for (const c of r.p.collections) size.set(c, (size.get(c) || 0) + 1);
+    const eligible = new Set([...size].filter(([, n]) => n >= AUTO_MIN_COLL).map(([c]) => c));
+    const key = [vis.vecs.size, yts.length, refs.length, refs.reduce((n, r) => n + r.p.collections.length, 0), [...eligible].sort().join('|')].join(';');
+    if (key === auto.key) return;
+    // Zelfafstemming op een vaste steekproef van je eigen posts.
+    const step = Math.max(1, Math.ceil(refs.length / AUTO_SAMPLE));
+    const recs = [], hits = [];
+    for (let i = 0; i < refs.length; i += step) {
+      const r = refs[i];
+      if (!r.p.collections.some(c => eligible.has(c))) continue;
+      const pr = autoVote(r.v, refs, r, eligible);
+      hits.push(pr);
+      for (const [c, x] of pr) recs.push([x, r.p.collections.includes(c)]);
+      if (recs.length % 60 === 0) await yieldUi();
+    }
+    let thr = Infinity, prec = null;
+    for (let t = 0.25; t <= 0.951; t += 0.05) {
+      const sel = recs.filter(([x]) => x >= t);
+      if (sel.length < 15) break;
+      const pr = sel.filter(([, ok]) => ok).length / sel.length;
+      if (prec == null || pr > prec) prec = pr;
+      if (pr >= AUTO_PREC) { thr = t; prec = pr; break; }
+    }
+    const pred = new Map();
+    let k = 0;
+    for (const p of yts) {
+      pred.set(p.code, autoVote(vis.vecs.get(p.code), refs, null, eligible));
+      if (++k % 30 === 0) await yieldUi();
+    }
+    Object.assign(auto, { pred, thr, prec, key, cover: hits.length ? hits.filter(h => h.some(([, x]) => x >= thr)).length / hits.length : null });
+    auto.n = yts.filter(p => autoColls(p).length).length;
+    invalidateHay();
+    updateSyncUi();
+    if ($('#screen').hidden) { const y = scrollY; render(); scrollTo(0, y); }
+    else { state.viewEdited = true; renderScreenColls(state.list[state.openIdx]); }
+  })().finally(() => { auto.busy = null; });
+  return auto.busy;
+}
+function autoStatus() {
+  if (!state.db || !auto.key) return '';
+  const n = Object.values(state.db.posts).filter(p => p.src === 'yt' && !p.hidden).length;
+  if (auto.thr === Infinity) return ' Automatisch indelen staat stil: op je eigen posts klopte het te weinig.';
+  return ` Automatisch ingedeeld: ${auto.n} van ${n} in je collecties (getest op je eigen posts: ${Math.round(auto.prec * 100)}% klopt).`;
+}
+function renderScreenColls(p) {
+  if (!p) return;
+  $('#sColls').innerHTML = p.collections.map(c => `<button class="text" data-view="${esc(c)}">${esc(c)}</button>`).join('')
+    + autoColls(p).map(c => `<span class="auto-coll"><button class="text" data-view="${esc(c)}" title="automatisch ingedeeld (lijkt op posts in deze collectie)">${esc(c)}<sup>auto</sup></button><button class="text ax" data-acno="${esc(c)}" title="niet in deze collectie" aria-label="haal uit ${esc(c)}">×</button></span>`).join('');
 }
 
 /* ---------- AI-labels (Claude) ----------
@@ -2584,7 +2681,7 @@ function visiblePosts() { return Object.values(state.db.posts).filter(p => !p.hi
 function inView(p) {
   if (state.view === 'all') return true;
   if (state.view === '__none') return !p.collections.length && !p.src;
-  return p.collections.includes(state.view);
+  return inColl(p, state.view);
 }
 function computeList() {
   const terms = state.q.toLowerCase().split(/\s+/).filter(Boolean).map(t => t.replace(/^[#@]/, ''));
@@ -2614,7 +2711,7 @@ function viewName() {
 function renderRail() {
   const posts = visiblePosts();
   const rows = [['all', 'alles', posts.length]];
-  for (const c of state.db.collections) rows.push([c, c, posts.filter(p => p.collections.includes(c)).length]);
+  for (const c of state.db.collections) rows.push([c, c, posts.filter(p => inColl(p, c)).length]);
   const none = posts.filter(p => !p.collections.length && !p.src).length;
   if (none && state.db.collections.length) rows.push(['__none', 'zonder collectie', none]);
   if (!rows.some(r => r[0] === state.view)) state.view = 'all';
@@ -2913,7 +3010,7 @@ function openPost(i) {
   $('#sOwner').textContent = who(p);
   $('#sOwner').href = ownerUrl(p);
   $('#sMeta').textContent = `${p.src ? SRC_NAME[p.src] + ' ' : ''}${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${p.savedAt ? ', opgeslagen ' + fmtDate(p.savedAt, true) : ''}`;
-  $('#sColls').innerHTML = p.collections.map(c => `<button class="text" data-view="${esc(c)}">${esc(c)}</button>`).join('');
+  renderScreenColls(p);
   renderScreenExtras(p);
   $('#sCaption').textContent = p.caption || '';
   $('#sNote').value = p.note || '';
@@ -3188,6 +3285,15 @@ function bind() {
   $('#sPrev').addEventListener('click', () => openPost(state.openIdx - 1));
   $('#sNext').addEventListener('click', () => openPost(state.openIdx + 1));
   $('#sColls').addEventListener('click', (e) => {
+    const no = e.target.closest('[data-acno]');
+    if (no) {
+      const c = no.dataset.acno;
+      editPost(p => { p.acNo = [...new Set([...(p.acNo || []), c])]; });
+      invalidateHay();
+      renderScreenColls(currentPost());
+      toast(`Niet meer automatisch in ${c}.`, 1800);
+      return;
+    }
     const b = e.target.closest('[data-view]');
     if (!b) return;
     fromHistory = true; closeScreen(false); fromHistory = false;

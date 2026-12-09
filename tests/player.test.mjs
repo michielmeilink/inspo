@@ -80,6 +80,16 @@ export async function run() {
       ok(Math.abs(b - (2 - 1 / 30)) < 0.005, 'terug ' + b);
     });
 
+    await test('1 en 2 springen tien frames terug en vooruit', async () => {
+      await seek(2);
+      await key('2');
+      const a = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 150)); return player.v.currentTime; });
+      await key('1'); await key('1');
+      const b = await page.evaluate(async () => { await new Promise(r => setTimeout(r, 150)); return player.v.currentTime; });
+      ok(Math.abs(a - (2 + 10 / 30)) < 0.005, 'vooruit ' + a);
+      ok(Math.abs(b - (2 - 10 / 30)) < 0.005, 'terug ' + b);
+    });
+
     await test('l speelt af, nog eens l = 2×, 4×, 8×; k pauzeert en speelt daarna 1×', async () => {
       await page.evaluate(() => { player.io.clear(); player.setRate(1); });
       await seek(0.2);
