@@ -568,6 +568,21 @@ export async function run() {
       await page.click('#btnSync'); await page.keyboard.press('Escape');
       ok(await page.$eval('#syncMenu', m => m.hidden), 'Esc sluit');
     });
+    await test('video laadt niet (extensie herladen): thumbnail blijft, echte reden en herlaad-melding i.p.v. "niet meer beschikbaar"', async () => {
+      const { page } = await boot(browser, base, { version: '1.5.0' });
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.media = async () => { throw Object.assign(new Error('Extensie niet bereikbaar: Extension context invalidated.'), { code: 'ext' }); };
+        state.view = 'all'; render();
+        openPost(state.list.findIndex(p => p.code === 'IG1'));
+      });
+      await page.waitForSelector('#sCrop .blocked', { timeout: 15000 });
+      const d = await page.evaluate(() => ({ why: $('#sCrop .blocked').textContent, gone: $('#sCrop').classList.contains('gone'), img: !!$('#sCrop img'), noted: ext.staleNoted, goneCache: [...goneCache] }));
+      ok(/herlaad deze pagina/.test(d.why), 'reden: ' + d.why);
+      ok(!d.gone && d.img, 'niet als weg, thumbnail blijft');
+      ok(d.noted, 'herlaad-melding getoond');
+      eq(d.goneCache.includes('IG1'), false, 'niet onthouden als weg');
+    });
     await test('ago: leesbare tijden', async () => {
       const { page } = await boot(browser, base);
       const r = await page.evaluate(() => [0, 30e3, 15 * 60e3, 3 * 3600e3, 26 * 3600e3, 4 * 864e5].map(d => d ? ago(Date.now() - d) : ago(0)));

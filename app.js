@@ -491,7 +491,11 @@ window.addEventListener('message', (e) => {
     if (!p) return;
     ext.pending.delete(d.id); clearTimeout(p.t);
     if (d.ok) p.resolve(d);
-    else p.reject(Object.assign(new Error(d.error || 'Fout in de extensie.'), { code: d.code }));
+    else {
+      // Extensie herladen terwijl deze pagina openstond: de oude brug werkt niet meer tot je de pagina herlaadt.
+      if (d.code === 'ext' && !ext.staleNoted) { ext.staleNoted = true; toast('De inspo-extensie is bijgewerkt. Herlaad deze pagina, dan spelen video\'s weer af.', 12000); setStatus('herlaad de pagina (extensie bijgewerkt)', 'warn'); }
+      p.reject(Object.assign(new Error(d.error || 'Fout in de extensie.'), { code: d.code }));
+    }
   }
 });
 
@@ -1088,8 +1092,10 @@ function setupStage(p) {
   }).catch((e) => {
     if (token !== stageToken) return;
     crop.classList.remove('loading');
-    crop.querySelector('.poster')?.remove();
-    if (e.code === 'gone') { markGone(crop, p); return; }
+    if (e.code === 'gone') { crop.querySelector('.poster')?.remove(); markGone(crop, p); return; }
+    // Thumbnail laten staan; de embed probeert het nog. Lukt die ook niet, dan de echte reden in beeld
+    // (eerst stond er "niet meer beschikbaar", ook als de post er gewoon nog was; 11 dec 2026).
+    crop.dataset.why = whyNoVideo(e);
     mountEmbed(crop, p, true);
     if (e.code === 'login' || e.code === 'rate') toast(e.message);
   });
@@ -2389,7 +2395,7 @@ function frameBlocked(crop, p, code) {
   const u = p.thumb && thumbMem.get(p.thumb);
   if (u && !crop.querySelector('img')) crop.insertAdjacentHTML('afterbegin', `<img class="still" alt="" src="${esc(u)}">`);
   // 2005 = TikTok weigert tijdelijk (te veel spelers geladen vanaf dit adres).
-  const why = code === 2005 ? 'tiktok blokkeert even, te veel verzoeken' : 'afspelen kan hier niet';
+  const why = typeof code === 'string' ? code : code === 2005 ? 'tiktok blokkeert even, te veel verzoeken' : 'afspelen kan hier niet';
   crop.insertAdjacentHTML('beforeend', `<a class="blocked" href="${esc(postUrl(p))}" target="_blank" rel="noopener">
     <span>${why}</span><b>open in ${SRC_NAME[srcOf(p)]}</b></a>`);
 }
@@ -2934,6 +2940,13 @@ function unmountEmbed(crop) {
   for (const [win, rec] of frames) if (rec.iframe === f) frames.delete(win);
   f.remove();
 }
+function whyNoVideo(e) {
+  if (e.code === 'ext') return 'de extensie is bijgewerkt, herlaad deze pagina';
+  if (e.code === 'timeout' || e.code === 'noext') return 'de extensie reageert niet, herlaad deze pagina';
+  if (e.code === 'login') return 'log in op instagram.com in deze browser';
+  if (e.code === 'rate') return 'instagram weigert even, te veel verzoeken';
+  return 'video laden lukt niet' + (e.message ? ': ' + e.message.toLowerCase() : '');
+}
 function markGone(crop, p) {
   unmountEmbed(crop);
   crop.classList.add('gone');
@@ -2963,7 +2976,10 @@ function mountEmbed(crop, p, force = false) {
   frames.set(f.contentWindow, rec);
   f.addEventListener('load', () => {
     setTimeout(() => {
-      if (!rec.measured && f.isConnected) { goneCache.add(p.code); persistFit(); markGone(crop, p); }
+      if (rec.measured || !f.isConnected) return;
+      // Grote viewer: niet als weg onthouden (kan ook netwerk of de extensie zijn), maar de reden tonen.
+      if (crop.classList.contains('big')) { unmountEmbed(crop); frameBlocked(crop, p, crop.dataset.why || 'instagram laat deze post hier niet zien'); return; }
+      goneCache.add(p.code); persistFit(); markGone(crop, p);
     }, 7000);
   }, { once: true });
 }
