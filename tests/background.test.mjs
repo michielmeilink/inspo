@@ -103,9 +103,9 @@ export async function run() {
   };
   try {
     console.log('background.js — TikTok-commando\'s');
-    await test('manifest: versie 1.4.0, TikTok-hosts, tiktok.js aanwezig', async () => {
+    await test('manifest: versie 1.5.0, TikTok-hosts, tiktok.js aanwezig', async () => {
       const m = JSON.parse(read('manifest.json'));
-      eq(m.version, '1.4.0');
+      eq(m.version, '1.5.0');
       for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
         ok(m.host_permissions.includes(h), 'mist ' + h);
       ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));

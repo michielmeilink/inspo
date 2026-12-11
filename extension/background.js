@@ -114,6 +114,8 @@ function media(m) {
     caption: (m.caption && m.caption.text) || '',
     takenAt: (m.taken_at || 0) * 1000,
     w: first.w, h: first.h, dur: first.dur, thumb: first.thumb, items, audio: audioOf(m),
+    // Collecties waarin je deze post bewaarde (saved-feed): het dashboard koppelt dan direct, zonder elke collectie te lezen.
+    ...(Array.isArray(m.saved_collection_ids) ? { colls: m.saved_collection_ids.map(String) } : {}),
   };
 }
 const feedItems = (j) => (j.items || []).map((x) => x.media || x).filter((m) => m && m.code).map(media);
@@ -290,9 +292,10 @@ const handlers = {
     let n = 0;
     for (let i = 0; i < 3 && !n; i++) {
       await ttRun(ttClick, '[data-e2e="sub-tab-collections"]');
-      n = await ttWait(async () => (await ttRun(ttReadCollections)).length, 5000);
+      n = await ttWait(async () => (await ttRun(ttReadCollections)).length, 8000);
     }
-    if (!n) throw fail('TikTok toont je collecties niet.', 'http');
+    // Geen collecties te zien: toch de favorieten laten syncen (het dashboard meldt het).
+    if (!n) return { profile, collections: [], collectionsError: 'TikTok toont je collecties niet.' };
     let last = -1, same = 0;
     for (let i = 0; i < 40 && same < 3; i++) {
       await ttRun(ttScrollStep);

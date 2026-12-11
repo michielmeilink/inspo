@@ -106,6 +106,16 @@ textarea.line { resize: vertical; line-height: 1.5; }
 
 .rail-foot { margin-top: auto; display: grid; gap: 8px; font-size: 13px; }
 .rail-actions { display: flex; gap: 16px; }
+.sync-menu { display: grid; gap: 0; padding: 6px 0 4px; border-top: 1px solid var(--line); }
+.sync-menu button {
+  display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: baseline; text-align: left;
+  background: none; border: 0; padding: 4px 0; cursor: pointer; color: var(--ink); font: inherit;
+}
+.sync-menu button:hover:not(:disabled) span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+.sync-menu button:disabled { cursor: default; color: var(--faint); }
+.sync-menu .sm-sub { color: var(--dim); font-size: 12px; text-align: right; font-variation-settings: "wdth" 80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-menu button:disabled .sm-sub { color: var(--faint); }
+.sync-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
 .status { color: var(--faint); }
 .status.warn { color: var(--dim); } .status.err { color: var(--warn); }
 
@@ -286,6 +296,7 @@ body.locked .needs-unlock { display: none; }
   }
   .rail-actions { flex-wrap: wrap; gap: 0 18px; }
   .rail-actions button { padding: 12px 0; }
+  .sync-menu button { padding: 10px 0; }
   /* Status alleen in het menu: een stip op "menu" waarschuwt als er iets mis is of nog niet is opgeslagen. */
   .rail:has(.status.warn) #btnMenu::after, .rail:has(.status.err) #btnMenu::after {
     content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 5px;

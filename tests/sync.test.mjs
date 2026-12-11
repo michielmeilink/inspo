@@ -88,7 +88,8 @@ export async function boot(browser, base, { version = '1.3.0' } = {}) {
   await page.evaluate(async () => { state.blob = null; await unlock('testtest123', false); });
   return { page, errors, commits };
 }
-export const syncNow = (page) => page.evaluate(async () => { await runSync(); return { err: sync.lastError }; });
+// Standaard grondig (zoals vóór de snelle sync); de snelle sync heeft eigen tests met { auto: true } of { deep: false }.
+export const syncNow = (page, opts = { deep: true }) => page.evaluate(async (o) => { await runSync(o); return { err: sync.lastError }; }, opts);
 const db = (page, f) => page.evaluate(f);
 
 export async function run() {
@@ -444,6 +445,133 @@ export async function run() {
       const r = await syncNow(page);
       eq(r.err, '');
       eq(await db(page, () => window.__calls.filter(c => /^tt/.test(c[0])).length), 0);
+    });
+    console.log('app.js — snelle sync');
+    await test('snel: niets nieuw → geen collectielijst, geen IG-collecties, TikTok-collecties met gelijk aantal overgeslagen', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => { window.__calls = []; });
+      eq((await syncNow(page, {})).err, '');
+      const calls = await db(page, () => window.__calls.map(c => c[0] + (c[1] && c[1].url ? ' ' + c[1].url : '')));
+      ok(!calls.includes('collections'), 'geen collectielijst: ' + calls);
+      ok(!calls.some(c => c.startsWith('collectionPage')), 'geen collectiepagina\'s');
+      eq(calls.filter(c => c.startsWith('ttList')).length, 1, 'alleen favorieten: ' + calls);
+      ok(await db(page, () => state.db.deepAt > 0), 'deepAt van eerste (grondige) sync');
+    });
+    await test('snel: nieuwe post met collectie-id uit de saved-feed → direct gekoppeld zonder collectie-walk', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.savedPage = async () => ({ items: [{ ...S.ig('IG9'), colls: ['c1'] }, { ...S.ig('IG1'), colls: ['c1'] }], next: null });
+        window.__calls = [];
+      });
+      eq((await syncNow(page, {})).err, '');
+      const d = await db(page, () => ({ c: state.db.posts.IG9.collections, calls: window.__calls.map(c => c[0]) }));
+      ok(d.c.includes('Food'), 'IG9 in Food: ' + d.c);
+      ok(!d.calls.includes('collections') && !d.calls.includes('collectionPage'), 'geen lijst/walk: ' + d.calls);
+    });
+    await test('snel: onbekend collectie-id → lijst één keer vers gelezen en gekoppeld', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.savedPage = async () => ({ items: [{ ...S.ig('IG8'), colls: ['c5'] }], next: null });
+        window.__mock.collections = async () => ({ collections: [{ id: 'c1', name: 'Food', count: 0 }, { id: 'c5', name: 'Motion', count: 0 }] });
+        window.__calls = [];
+      });
+      eq((await syncNow(page, {})).err, '');
+      const d = await db(page, () => ({ c: state.db.posts.IG8.collections, calls: window.__calls.map(c => c[0]) }));
+      ok(d.c.includes('Motion'), 'IG8 in Motion: ' + d.c);
+      eq(d.calls.filter(c => c === 'collections').length, 1);
+      ok(!d.calls.includes('collectionPage'), 'geen walk');
+    });
+    await test('snel zonder collectie-id\'s (oude extensie): nieuwe post → collecties lezen tot pagina zonder werk', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => {
+        window.__mock.savedPage = async () => ({ items: [S.ig('IG7'), S.ig('IG1')], next: null });
+        window.__mock.collectionPage = async ({ maxId }) => maxId ? { items: [S.ig('IG1')], next: null } : { items: [S.ig('IG7')], next: 'p2' };
+        window.__calls = [];
+      });
+      eq((await syncNow(page, {})).err, '');
+      const d = await db(page, () => ({ c: state.db.posts.IG7.collections, calls: window.__calls.map(c => c[0]) }));
+      ok(d.c.includes('Food'), 'IG7 in Food');
+      ok(!d.calls.includes('collections'), 'lijst uit de vorige keer');
+    });
+    await test('automatisch: TikTok hooguit ±1 keer per dag; grondig na een week', async () => {
+      const { page } = await boot(browser, base);
+      await syncNow(page);
+      await page.evaluate(() => { window.__calls = []; });
+      await syncNow(page, { auto: true });
+      eq(await db(page, () => window.__calls.filter(c => /^tt/.test(c[0])).length), 0, 'geen TikTok kort na de vorige');
+      await page.evaluate(() => { state.db.deepAt -= 8 * 864e5; window.__calls = []; });
+      await syncNow(page, { auto: true });
+      const calls = await db(page, () => window.__calls.map(c => c[0]));
+      ok(calls.includes('collections') && calls.includes('ttCollections'), 'grondig: ' + calls);
+    });
+    await test('mislukte automatische sync: niet bij elk bezoek opnieuw (2 uur rust)', async () => {
+      const { page } = await boot(browser, base);
+      const n = await page.evaluate(async () => {
+        delete state.db.syncedAt; state.db.syncStartedAt = Date.now(); state.db.syncTryAt = Date.now();
+        window.__calls = []; maybeAutoSync(); await new Promise(r => setTimeout(r, 300));
+        return window.__calls.length;
+      });
+      eq(n, 0);
+    });
+    await test('TikTok-fotopost gaat niet naar Instagrams media (gaf "Ongeldige post-code")', async () => {
+      const { page } = await boot(browser, base, { version: '1.4.0' });
+      await page.evaluate(() => {
+        addPost(state.db, { code: 'tt:999', type: 'tiktok', owner: 'acc999', caption: '', savedAt: 1 });
+        Object.assign(state.db.posts['tt:999'], { src: 'tt', vid: '999', photo: 1, thumb: 'x' });
+        window.__mock.ttPhotos = async () => { throw Object.assign(new Error('nee'), { code: 'http' }); };
+      });
+      await syncNow(page);
+      eq(await db(page, () => window.__calls.filter(c => c[0] === 'media' && /^tt:/.test(c[1].code)).length), 0);
+    });
+    await test('TikTok toont geen collecties: favorieten toch gesynct, melding', async () => {
+      const { page } = await boot(browser, base, { version: '1.5.0' });
+      await page.evaluate(() => {
+        window.__mock.ttCollections = async () => ({ profile: 'https://www.tiktok.com/@me', collections: [], collectionsError: 'TikTok toont je collecties niet.' });
+      });
+      const r = await syncNow(page);
+      eq(r.err, '');
+      ok(await db(page, () => !!state.db.posts['tt:222']), 'favoriet binnen');
+    });
+    console.log('app.js — sync per platform en syncmenu');
+    await test('alleen tiktok: geen Instagram-aanroepen, syncedAt blijft; alleen instagram: geen TikTok', async () => {
+      const { page } = await boot(browser, base, { version: '1.5.0' });
+      await syncNow(page);
+      const before = await db(page, () => state.db.syncedAt);
+      await page.evaluate(() => { window.__calls = []; });
+      eq((await syncNow(page, { only: 'tt' })).err, '');
+      const a = await db(page, () => ({ calls: window.__calls.map(c => c[0]), at: state.db.syncedAt }));
+      ok(!a.calls.some(c => /^(savedPage|collections|collectionPage|media)$/.test(c)), 'geen IG: ' + a.calls);
+      ok(a.calls.includes('ttCollections'), 'wel TikTok');
+      eq(a.at, before, 'syncedAt onaangeroerd');
+      await page.evaluate(() => { window.__calls = []; });
+      eq((await syncNow(page, { only: 'ig' })).err, '');
+      const b = await db(page, () => window.__calls.map(c => c[0]));
+      ok(b.includes('savedPage') && !b.some(c => /^tt/.test(c)), 'alleen IG: ' + b);
+    });
+    await test('syncmenu: knop opent menu met tijden per platform; klik op tiktok start alleen TikTok', async () => {
+      const { page } = await boot(browser, base, { version: '1.5.0' });
+      await syncNow(page);
+      await page.evaluate(() => { window.__calls = []; updateSyncUi(); });
+      await page.click('#btnSync');
+      const txt = await page.textContent('#syncMenu');
+      ok(/instagram\s*net/.test(txt) && /tiktok\s*net/.test(txt) && /koppel in instellingen/.test(txt), 'menu: ' + txt);
+      ok(await page.$eval('[data-sync="yt"]', b => b.disabled), 'youtube uit zonder client-ID');
+      await page.click('[data-sync="tt"]');
+      ok(await page.$eval('#syncMenu', m => m.hidden), 'menu dicht');
+      await page.waitForFunction(() => !sync.running && window.__calls.length);
+      const calls = await db(page, () => window.__calls.map(c => c[0]));
+      ok(calls.includes('ttCollections') && !calls.includes('savedPage'), 'alleen TikTok: ' + calls);
+      await page.click('#btnSync'); await page.keyboard.press('Escape');
+      ok(await page.$eval('#syncMenu', m => m.hidden), 'Esc sluit');
+    });
+    await test('ago: leesbare tijden', async () => {
+      const { page } = await boot(browser, base);
+      const r = await page.evaluate(() => [0, 30e3, 15 * 60e3, 3 * 3600e3, 26 * 3600e3, 4 * 864e5].map(d => d ? ago(Date.now() - d) : ago(0)));
+      eq(r, ['nog nooit', 'net', '15 min geleden', '3 uur geleden', 'gisteren', '4 dagen geleden']);
     });
   } finally { await browser.close(); srv.close(); }
 }
