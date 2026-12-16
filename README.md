@@ -50,6 +50,10 @@ De extensie wacht 1,5 tot 3 seconden tussen verzoeken aan Instagram. Krijg je ee
 
 **Sneltoetsen in de speler:** spatie of `k` afspelen of pauzeren, `j` en `l` 5 seconden terug of vooruit, `,` en `.` één frame terug of vooruit, `m` geluid. Met ← → ga je naar de vorige of volgende post.
 
+**GIF maken:** zet een in- en uitpunt (`i` en `o`) en klik in de speler op **gif** (of druk op `g`). In het menu kies je 12, 15 of 24 fps en een breedte van 320, 480 of 640 px; die keuze wordt onthouden. De gif wordt gedownload en speelt vanzelf af in Google Presentaties (Invoegen → Afbeelding) en in Google Chat. Een gif is hooguit 20 seconden.
+- Instagram: de extensie haalt de video op en de gif wordt frame voor frame gemaakt. Dat gaat sneller dan afspelen.
+- YouTube en TikTok: Chrome vraagt of je dit tabblad wilt delen. Kies dit tabblad. Het stuk speelt dan één keer af en wordt opgenomen, zonder de bediening. Dit werkt alleen in Chrome op de desktop.
+
 **Carousels:** ↑ ↓ naar de vorige of volgende slide (zoals knippunten in Premiere en Resolve), `1` t/m `9` direct naar die slide. Je kunt ook links of rechts op het beeld klikken, of vegen op je telefoon.
 
 ## YouTube (gelikete video's)

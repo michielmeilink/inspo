@@ -370,6 +370,27 @@ body.locked .needs-unlock { display: none; }
 .vp-in::after { left: 0; }
 .vp-out::after { right: 0; }
 .vp-loop.on { opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
+/* GIF-export: klein menu rechtsonder boven de bediening */
+.vp-gifb.on { opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
+.vp.gifbusy .vp-gifb { opacity: .35; pointer-events: none; }
+.vp-gifmenu {
+  position: absolute; right: 14px; bottom: 52px; z-index: 3; min-width: 210px;
+  background: rgba(0,0,0,.88); border: 1px solid rgba(255,255,255,.14); border-radius: 3px;
+  padding: 10px 12px; font-size: 12px; display: grid; gap: 8px;
+}
+.vp-gifmenu[hidden] { display: none; }
+.gm-row { display: flex; align-items: baseline; gap: 10px; }
+.gm-row span { color: var(--dim); width: 52px; }
+.vp-gifmenu button { background: none; border: 0; padding: 0; color: var(--dim); cursor: pointer; font: inherit; font-variant-numeric: tabular-nums; }
+.vp-gifmenu button:hover, .vp-gifmenu button.on { color: var(--ink); }
+.gm-row button.on { text-decoration: underline; text-underline-offset: 3px; }
+.vp-gifmenu .gm-go { justify-self: start; color: var(--black); background: var(--ink); padding: 4px 9px; border-radius: 2px; }
+.vp-gifmenu .gm-go:hover { color: var(--black); }
+.gm-go span { font-variation-settings: "wdth" 75; opacity: .7; margin-left: 4px; }
+.gm-note { margin: 0; color: var(--dim); line-height: 1.35; max-width: 230px; }
+/* Tijdens het opnemen van het tabblad: alleen het beeld, geen bediening of meldingen */
+.gif-rec .vp-ui, .gif-rec .vp-gifmenu, .gif-rec .vp-dots, .gif-rec .vp-count, .gif-rec .vp-side, .gif-rec .toast { visibility: hidden; }
+.gif-rec .vp-shield { cursor: none; }
 .vp-bar:hover i, .vp.scrub .vp-bar i { height: 5px; }
 .vp-tip {
   position: absolute; bottom: 12px; translate: -50% 0; font-size: 11px; font-variant-numeric: tabular-nums;

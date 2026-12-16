@@ -1116,12 +1116,14 @@ function mountPlayer(crop, p, m, idx) {
           <span class="vp-t vp-cur">0:00</span>
           <span class="vp-gap"></span>
           <button class="vp-b vp-loop" data-act="loop" title="Lus tussen in- en uitpunt (p)" hidden>lus</button>
+          <button class="vp-b vp-gifb" data-act="gif" title="Gif van het stuk tussen in- en uitpunt (g)" hidden>gif</button>
           <button class="vp-b" data-act="rate" title="Snelheid (- en =)"${it.frame === 'tt' ? ' hidden' : ''}>1×</button>
           <button class="vp-b" data-act="mute"></button>
           <span class="vp-t vp-left"></span>
         </div>
         <div class="vp-bar" aria-label="Tijdlijn"><i class="vp-track"></i><i class="vp-buf"></i><i class="vp-range"></i><i class="vp-fill"></i><b class="vp-mk vp-in"></b><b class="vp-mk vp-out"></b><span class="vp-tip"></span></div>
-      </div>`;
+      </div>
+      <div class="vp-gifmenu" hidden></div>`;
   } else {
     wrap.innerHTML = `<img class="full" alt="">`;
   }
@@ -1216,6 +1218,7 @@ function mountPlayer(crop, p, m, idx) {
     ui.range.hidden = !has || !d;
     if (has && d) { const [lo, hi] = span(); ui.range.style.left = pos(lo); ui.range.style.width = ((hi - lo) / d * 100) + '%'; }
     wrap.classList.toggle('looping', has && io.on);
+    if (player?.gif && !player.gif.wrap.querySelector('.vp-gifmenu').hidden) player.gif.openMenu();   // bereik in het gif-menu bijwerken
   };
   // Tijdens afspelen: voorbij het uitpunt (of het einde) terug naar het inpunt.
   const keepInLoop = () => {
@@ -1238,6 +1241,25 @@ function mountPlayer(crop, p, m, idx) {
     jump: (k) => { if (io[k] != null) { v.currentTime = io[k]; paint(); } },
     state: io,
   };
+  // GIF-export (blok "GIF-export"): knop alleen waar het kan (desktop; YouTube/TikTok alleen met tabbladopname).
+  const gm = $('.vp-gifmenu', wrap), gifBtn = $('[data-act=gif]', wrap);
+  player.gif = {
+    route: gifRoute(it), p, it, v, wrap, crop, io, span,
+    openMenu() { gm.innerHTML = gifMenuHtml(player.gif); gm.hidden = false; gifBtn.classList.add('on'); },
+    closeMenu() { gm.hidden = true; gifBtn.classList.remove('on'); },
+  };
+  gifBtn.hidden = !player.gif.route;
+  gm.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.act === 'gifgo') { exportGif(); return; }
+    const o = gifOpts();
+    if (b.dataset.gfps) o.fps = +b.dataset.gfps;
+    if (b.dataset.gw) o.w = +b.dataset.gw;
+    store.set('gif', o);
+    player.gif.openMenu();
+  });
   const paint = () => {
     const d = dur();
     ui.cur.textContent = fmt(v.currentTime);
@@ -1270,9 +1292,11 @@ function mountPlayer(crop, p, m, idx) {
   v.addEventListener('click', togglePlay);
   wrap.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act !== 'gif') player.gif?.closeMenu();
     if (act === 'play') togglePlay();
     else if (act === 'mute') { v.muted = !v.muted; rememberSound(v.muted); }
     else if (act === 'loop') player.io.toggle();
+    else if (act === 'gif') gm.hidden ? player.gif.openMenu() : player.gif.closeMenu();
     else if (act === 'rate') {
       const rates = [1, 0.5, 0.25, 2];
       setRate(rates[(rates.indexOf(v.playbackRate) + 1) % rates.length]);
@@ -1377,7 +1401,7 @@ function setKeysHint(video, n) {
   const parts = [];
   if (n > 1) parts.push('pijl omhoog en omlaag vorige of volgende slide', `1 tot ${Math.min(n, 9)} direct naar een slide`);
   if (video) parts.push('k of spatie afspelen of pauze', 'l vooruit en j achteruit (nog eens = sneller)', '3 en 4 frame terug of vooruit', '1 en 2 tien frames terug of vooruit', 'm geluid',
-    'i en o in- en uitpunt (shift springt erheen)', 'p lus aan of uit', 'x punten wissen', '- en = langzamer of sneller');
+    'i en o in- en uitpunt (shift springt erheen)', 'p lus aan of uit', 'x punten wissen', 'g gif van het stuk', '- en = langzamer of sneller');
   parts.push('pijl links en rechts vorige of volgende post');
   const el = $('#sKeys');
   el.textContent = parts.join(', ');
@@ -1427,10 +1451,228 @@ function playerKey(e) {
   else if (k === 'x' && player.io) player.io.clear();
   else if ((k === '-' || k === '_') && player.rate) player.rate(-1);
   else if ((k === '=' || k === '+') && player.rate) player.rate(1);
+  else if (k === 'g' && !e.metaKey && !e.ctrlKey && player.gif) exportGif();
   else return false;
   e.preventDefault();
   player.wake?.();
   return true;
+}
+
+/* ---------- GIF-export ----------
+ * Knop "gif" in de speler (of toets g): het stuk tussen in- en uitpunt als GIF, om in Google Presentaties te zetten of
+ * in Google Chat te sturen (daar speelt een GIF vanzelf af, een video niet). Gebouwd 16 dec 2026. Eén knop, twee routes:
+ * - Instagram (eigen <video>): de CDN geeft geen CORS, dus de pixels zijn niet leesbaar. De extensie haalt het bestand
+ *   op (`bytes`, zoals de thumbnails), daarna zoeken we frame voor frame. Exact en sneller dan realtime.
+ * - YouTube/TikTok (iframe van een ander domein, pixels nooit leesbaar): Chrome neemt dit tabblad op (getDisplayMedia,
+ *   één keer toestemming per export), bijgesneden tot de speler (Region Capture, cropTo), terwijl het stuk één keer
+ *   in realtime afspeelt. Alleen desktop-Chrome.
+ * Coderen met gifenc: één palet voor alle frames uit een steekproef van 8 frames (geen flikkerende kleuren, kleiner). */
+const GIFENC = 'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm';
+const GIF_MAX = 20;                        // seconden
+const GIF_MEM = 450e6;                     // bytes aan losse frames bij tabbladopname (die kunnen niet gestreamd worden)
+const GIF_FPS = [12, 15, 24], GIF_W = [320, 480, 640];
+const gifState = { busy: false, lib: null };
+const gifOpts = () => ({ fps: 15, w: 480, ...store.get('gif', {}) });
+const canTabCapture = () => !!navigator.mediaDevices?.getDisplayMedia && typeof CropTarget !== 'undefined';
+function gifRoute(it) {
+  if (isMobile() || !it.video) return null;
+  if (it.frame) return canTabCapture() ? 'tab' : null;
+  return 'file';
+}
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function gifRange(g) {
+  let [lo, hi] = g.span();
+  if (!(hi > lo)) return { err: 'Zet eerst een in- en uitpunt (i en o).' };
+  if (hi - lo > GIF_MAX) {
+    if (g.io.i == null && g.io.o == null) return { err: `Zet eerst een in- en uitpunt (i en o); een gif is hooguit ${GIF_MAX} seconden.` };
+    hi = lo + GIF_MAX;
+    return { lo, hi, cut: true };
+  }
+  return { lo, hi };
+}
+function gifName(p, lo, hi) {
+  const t = (s) => fmtTc(s).replace(/:/g, '.');
+  const base = `${who(p)}-${p.code}`.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  return `${base}_${t(lo)}-${t(hi)}.gif`;
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const gifSize = (W, vw, vh) => { const w = Math.max(2, Math.min(W, vw) & ~1); return [w, Math.max(2, Math.round(w * vh / vw / 2) * 2)]; };
+
+async function exportGif(opts = gifOpts()) {
+  const g = player && player.gif;
+  if (!g) return;
+  if (gifState.busy) { toast('Er loopt al een gif-export.', 1500); return; }
+  if (!g.route) { toast('Een gif maken kan hier niet (alleen op de desktop, en YouTube/TikTok alleen in Chrome).', 3000); return; }
+  const r = gifRange(g);
+  if (r.err) { toast(r.err, 3000); return; }
+  const { lo, hi } = r;
+  gifState.busy = true; g.wrap.classList.add('gifbusy'); g.closeMenu?.();
+  let src = null;
+  try {
+    progress(-1, 'gif: voorbereiden');
+    // Tabbladopname eerst: Chrome vraagt alleen toestemming direct na een klik of toets.
+    if (g.route === 'tab') src = await gifTabFrames(g, lo, hi, opts.fps, opts.w);
+    const lib = gifState.lib || (gifState.lib = await import(GIFENC).catch((e) => { throw new Error('gif-bibliotheek laden lukte niet (' + e.message + ')'); }));
+    if (g.route === 'file') src = await gifFileFrames(g, lo, hi, opts.fps, opts.w);
+    const bytes = await gifEncode(lib, src);
+    const name = gifName(g.p, lo, hi);
+    downloadBlob(new Blob([bytes], { type: 'image/gif' }), name);
+    progress(1, 'gif klaar');
+    const mb = bytes.length / 1e6;
+    const size = mb < 1 ? Math.max(1, Math.round(bytes.length / 1e3)) + ' KB' : mb.toFixed(1).replace('.', ',') + ' MB';
+    toast(`gif klaar: ${size}, ${src.n} frames${r.cut || src.cut ? ', ingekort' : ''}.` +
+      (mb > 10 ? ' Te groot? Kies 320 px of 12 fps.' : ''), 5000);
+    gifState.last = { name, size: bytes.length, n: src.n, W: src.W, H: src.H };
+  } catch (e) {
+    progress(null);
+    if (e.name === 'NotAllowedError' || e.name === 'AbortError') toast('Opnemen niet toegestaan; er is geen gif gemaakt.', 3000);
+    else toast('gif mislukt: ' + e.message, 6000);
+    gifState.last = { error: e.message };
+  } finally {
+    src?.close?.();
+    gifState.busy = false; g.wrap.classList.remove('gifbusy');
+  }
+}
+
+// Route 1: een videobestand dat we zelf mogen lezen. Elke frame apart opzoeken: exact, en sneller dan afspelen.
+async function gifFileFrames(g, lo, hi, fps, maxW) {
+  const url = g.it.video;
+  let blob;
+  if (/^(blob|data):/.test(url) || new URL(url, location.href).origin === location.origin) blob = await (await fetch(url)).blob();
+  else {
+    progress(-1, 'gif: video ophalen');
+    const { b64, mime } = await extCall('bytes', { url }, 180000);
+    const s = atob(b64), b = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+    blob = new Blob([b], { type: /^video\//.test(mime || '') ? mime : 'video/mp4' });
+  }
+  const objUrl = URL.createObjectURL(blob);
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = objUrl;
+  await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('de video is niet te lezen')); });
+  const [W, H] = gifSize(maxW, v.videoWidth, v.videoHeight);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const n = Math.max(1, Math.round((hi - lo) * fps));
+  const seekTo = (t) => new Promise((res) => {
+    const done = () => { clearTimeout(to); res(); };
+    const to = setTimeout(done, 4000);
+    v.addEventListener('seeked', done, { once: true });
+    v.currentTime = t;
+  });
+  const end = isFinite(v.duration) ? v.duration - 0.001 : Infinity;
+  return {
+    n, W, H, times: Array.from({ length: n + 1 }, (_, k) => k / fps),
+    async get(k) { await seekTo(Math.min(lo + k / fps + 0.001, end)); ctx.drawImage(v, 0, 0, W, H); return ctx.getImageData(0, 0, W, H).data; },
+    close() { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(objUrl); },
+  };
+}
+
+// Route 2: dit tabblad opnemen, bijgesneden tot de speler, terwijl het stuk één keer in realtime afspeelt.
+async function gifTabFrames(g, lo, hi, fps, maxW) {
+  const v = g.v;
+  player.stopRev?.(); v.pause();
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    video: { frameRate: { ideal: 30 }, cursor: 'never' }, audio: false,
+    preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude',
+  });
+  const track = stream.getVideoTracks()[0];
+  const sv = document.createElement('video');
+  sv.muted = true; sv.playsInline = true;
+  const frames = [], times = [];
+  const loopWas = g.io.on, rateWas = v.playbackRate;
+  let W = 0, H = 0, maxN = Infinity, ctx = null, cut = false;
+  try {
+    const surf = track.getSettings().displaySurface;
+    if (surf && surf !== 'browser') throw new Error('kies „dit tabblad” om op te nemen');
+    await track.cropTo(await CropTarget.fromElement(g.crop));
+    document.body.classList.add('gif-rec');
+    sv.srcObject = stream;
+    await sv.play();
+    g.io.on = false;                         // de lus niet laten terugspringen tijdens het opnemen
+    player.setRate?.(1);
+    v.currentTime = lo;
+    await sleep(700);                        // ingesloten spelers hebben even nodig om te zoeken; de bijsnijding ook
+    progress(-1, 'gif: opnemen');
+    v.play().catch(() => {});
+    const t1 = performance.now();
+    while (v.paused || v.currentTime < lo + 0.02) {
+      if (performance.now() - t1 > 8000) throw new Error('de speler start niet');
+      await sleep(30);
+    }
+    const t0 = performance.now(), len = Math.max(0.05, hi - v.currentTime);
+    await new Promise((res) => {
+      const tick = () => {
+        const el = (performance.now() - t0) / 1000;
+        if (el >= len || v.currentTime >= hi) return res();
+        if (frames.length >= maxN) { cut = true; return res(); }
+        if (el >= frames.length / fps && sv.videoWidth) {
+          if (!ctx) {
+            [W, H] = gifSize(maxW, sv.videoWidth, sv.videoHeight);
+            const c = document.createElement('canvas'); c.width = W; c.height = H;
+            ctx = c.getContext('2d', { willReadFrequently: true });
+            maxN = Math.max(1, Math.floor(GIF_MEM / (W * H * 4)));
+          }
+          ctx.drawImage(sv, 0, 0, W, H);
+          frames.push(ctx.getImageData(0, 0, W, H).data);
+          times.push(el);
+          progress(el / len);
+        }
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    times.push((performance.now() - t0) / 1000);
+    v.pause();
+  } finally {
+    track.stop(); sv.srcObject = null;
+    document.body.classList.remove('gif-rec');
+    g.io.on = loopWas; player?.setRate?.(rateWas);
+  }
+  if (!frames.length) throw new Error('er is geen beeld opgenomen');
+  const t0 = times[0];
+  return { n: frames.length, W, H, cut, times: times.map(t => t - t0), get: async (k) => frames[k], close() { frames.length = 0; } };
+}
+
+async function gifEncode({ GIFEncoder, quantize, applyPalette }, src) {
+  const { n, W, H } = src, px = W * H;
+  // Eén palet voor alles, uit een steekproef van hooguit 8 frames (elke derde pixel).
+  const m = Math.min(8, n), pick = [...new Set(Array.from({ length: m }, (_, k) => Math.floor(k * n / m)))];
+  const sample = new Uint8ClampedArray(pick.length * Math.ceil(px / 3) * 4);
+  let o = 0;
+  for (const k of pick) {
+    const d = await src.get(k);
+    for (let i = 0; i < px; i += 3) { const j = i * 4; sample[o++] = d[j]; sample[o++] = d[j + 1]; sample[o++] = d[j + 2]; sample[o++] = 255; }
+  }
+  const palette = quantize(sample.subarray(0, o), 256);
+  const enc = GIFEncoder();
+  let cs = 0;
+  for (let k = 0; k < n; k++) {
+    const d = await src.get(k);
+    // Vertraging in honderdsten, opgeteld afgerond zodat de totale duur klopt; onder 2 maken browsers er 10 van.
+    const next = Math.max(cs + 2, Math.round(src.times[k + 1] * 100));
+    enc.writeFrame(applyPalette(d, palette), W, H, k === 0 ? { palette, delay: (next - cs) * 10, repeat: 0 } : { delay: (next - cs) * 10 });
+    cs = next;
+    progress((k + 1) / n, `gif: frame ${k + 1} van ${n}`);
+    if (k % 4 === 3) await sleep(0);
+  }
+  enc.finish();
+  return enc.bytes();
+}
+
+// Klein menu boven de knop: fps en breedte (bewaard in insp.gif), en de knop om te maken.
+function gifMenuHtml(g) {
+  const o = gifOpts(), r = gifRange(g);
+  const opt = (k, vals, cur, unit) => vals.map(x => `<button type="button" data-g${k}="${x}" class="${x === cur ? 'on' : ''}">${x}${unit}</button>`).join('');
+  return `<div class="gm-row"><span>fps</span>${opt('fps', GIF_FPS, o.fps, '')}</div>
+    <div class="gm-row"><span>breedte</span>${opt('w', GIF_W, o.w, '')}</div>
+    ${r.err ? `<p class="gm-note">${esc(r.err)}</p>` : `<button type="button" class="gm-go" data-act="gifgo">maak gif <span>${fmtTc(r.lo)} – ${fmtTc(r.hi)}${r.cut ? ' (ingekort)' : ''}</span></button>`}
+    ${g.route === 'tab' ? '<p class="gm-note">Chrome vraagt of je dit tabblad deelt. Het stuk speelt daarna één keer af.</p>' : ''}`;
 }
 
 /* ---------- Zoekindex ----------
