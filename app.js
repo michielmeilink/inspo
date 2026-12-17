@@ -1471,6 +1471,9 @@ const GIFENC = 'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm';
 const GIF_MAX = 20;                        // seconden
 const GIF_MEM = 450e6;                     // bytes aan losse frames bij tabbladopname (die kunnen niet gestreamd worden)
 const GIF_FPS = [12, 15, 24], GIF_W = [320, 480, 640];
+// Aanloop bij tabbladopname: YouTube toont na elke start of sprong ±4,5 s zijn titel, knoppen en "More videos" over het
+// beeld (17 dec 2026 gemeten in de pane). Dus starten we 6 s vóór het inpunt en nemen pas op vanaf het inpunt, zonder sprong.
+const GIF_PREROLL = 6;
 const gifState = { busy: false, lib: null };
 const gifOpts = () => ({ fps: 15, w: 480, ...store.get('gif', {}) });
 const canTabCapture = () => !!navigator.mediaDevices?.getDisplayMedia && typeof CropTarget !== 'undefined';
@@ -1526,7 +1529,8 @@ async function exportGif(opts = gifOpts()) {
     const mb = bytes.length / 1e6;
     const size = mb < 1 ? Math.max(1, Math.round(bytes.length / 1e3)) + ' KB' : mb.toFixed(1).replace('.', ',') + ' MB';
     toast(`gif klaar: ${size}, ${src.n} frames${r.cut || src.cut ? ', ingekort' : ''}.` +
-      (mb > 10 ? ' Te groot? Kies 320 px of 12 fps.' : ''), 5000);
+      (mb > 10 ? ' Te groot? Kies 320 px of 12 fps.' : '') +
+      (src.early ? ' Het inpunt ligt vlak na de start, dus de YouTube-balk kan in het begin zichtbaar zijn.' : ''), src.early ? 8000 : 5000);
     gifState.last = { name, size: bytes.length, n: src.n, W: src.W, H: src.H };
   } catch (e) {
     progress(null);
@@ -1586,7 +1590,7 @@ async function gifTabFrames(g, lo, hi, fps, maxW) {
   sv.muted = true; sv.playsInline = true;
   const frames = [], times = [];
   const loopWas = g.io.on, rateWas = v.playbackRate;
-  let W = 0, H = 0, maxN = Infinity, ctx = null, cut = false;
+  let W = 0, H = 0, maxN = Infinity, ctx = null, cut = false, short = false;
   try {
     const surf = track.getSettings().displaySurface;
     if (surf && surf !== 'browser') throw new Error('kies „dit tabblad” om op te nemen');
@@ -1596,15 +1600,21 @@ async function gifTabFrames(g, lo, hi, fps, maxW) {
     await sv.play();
     g.io.on = false;                         // de lus niet laten terugspringen tijdens het opnemen
     player.setRate?.(1);
-    v.currentTime = lo;
+    const pre = Math.max(0, lo - GIF_PREROLL);
+    short = lo - pre < GIF_PREROLL - 0.05;
+    v.currentTime = pre;
     await sleep(700);                        // ingesloten spelers hebben even nodig om te zoeken; de bijsnijding ook
-    progress(-1, 'gif: opnemen');
+    // YouTube meldt zijn tijd met vertraging: een oud bericht kan de sprong overschrijven. Dan nog één keer.
+    if (Math.abs(v.currentTime - pre) > 1) { v.currentTime = pre; await sleep(700); }
+    progress(-1, lo > pre ? 'gif: aanloop' : 'gif: opnemen');
     v.play().catch(() => {});
-    const t1 = performance.now();
-    while (v.paused || v.currentTime < lo + 0.02) {
-      if (performance.now() - t1 > 8000) throw new Error('de speler start niet');
-      await sleep(30);
+    const t1 = performance.now(), need = (lo - pre) * 1000 - 250;
+    // Pas opnemen als de speler het inpunt meldt én de aanloop echt verstreken is (een verouderde tijd telt niet).
+    while (v.paused || v.currentTime < lo || performance.now() - t1 < need) {
+      if (performance.now() - t1 > (lo - pre + 8) * 1000) throw new Error('de speler start niet');
+      await sleep(15);
     }
+    progress(0, 'gif: opnemen');
     const t0 = performance.now(), len = Math.max(0.05, hi - v.currentTime);
     await new Promise((res) => {
       const tick = () => {
@@ -1635,8 +1645,41 @@ async function gifTabFrames(g, lo, hi, fps, maxW) {
     g.io.on = loopWas; player?.setRate?.(rateWas);
   }
   if (!frames.length) throw new Error('er is geen beeld opgenomen');
+  // Zwarte balken eraf (en daarmee TikToks kop en tellers, die erin staan).
+  const [x0, y0, x1, y1] = gifContentBox(frames, W, H);
+  if (x1 - x0 < W || y1 - y0 < H) {
+    const w = x1 - x0, h = y1 - y0;
+    for (let k = 0; k < frames.length; k++) {
+      const d = frames[k], o = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) o.set(d.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x1) * 4), y * w * 4);
+      frames[k] = o;
+    }
+    W = w; H = h;
+  }
   const t0 = times[0];
-  return { n: frames.length, W, H, cut, times: times.map(t => t - t0), get: async (k) => frames[k], close() { frames.length = 0; } };
+  return { n: frames.length, W, H, cut, early: short && g.it.frame === 'yt', times: times.map(t => t - t0), get: async (k) => frames[k], close() { frames.length = 0; } };
+}
+
+// Beeld binnen zwarte balken (staande TikTok met een liggende video): van het midden naar buiten tot de eerste rij of
+// kolom die in alle steekproef-frames donker is. Kop en tellers van TikTok staan in die balken en vallen zo weg. Alleen
+// als de balken aan beide kanten ongeveer even dik zijn; anders is het een donkere scène en blijft alles staan.
+function gifContentBox(frames, W, H) {
+  const m = Math.min(6, frames.length);
+  const pick = Array.from({ length: m }, (_, k) => frames[Math.floor(k * frames.length / m)]);
+  const dk = (d, i) => d[i] < 28 && d[i + 1] < 28 && d[i + 2] < 28;
+  const line = (n, at) => pick.every(d => { let k = 0, c = 0; for (let j = 0; j < n; j += 2, c++) k += dk(d, at(j) * 4); return k / c >= 0.92; });
+  const span = (len, dark) => {
+    let a = len >> 1, b = a;
+    while (a > 0 && !dark(a - 1)) a--;
+    while (b < len && !dark(b)) b++;
+    const lo = a, hi = len - b;
+    if (!lo && !hi) return [0, len];
+    if (b - a < len * 0.3 || Math.min(lo, hi) < 0.6 * Math.max(lo, hi)) return [0, len];
+    return [a + (a & 1), b - ((b - a - (a & 1)) & 1)];   // even maten
+  };
+  const [y0, y1] = span(H, (y) => line(W, (x) => y * W + x));
+  const [x0, x1] = span(W, (x) => line(y1 - y0, (y) => (y0 + y) * W + x));
+  return [x0, y0, x1, y1];
 }
 
 async function gifEncode({ GIFEncoder, quantize, applyPalette }, src) {

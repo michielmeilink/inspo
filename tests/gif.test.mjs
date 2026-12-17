@@ -110,17 +110,23 @@ export async function run() {
       eq(r[2], { lo: 0, hi: 4 });
     });
 
-    await test('tabbladopname: bijgesneden opname tijdens één keer afspelen, daarna alles terug', async () => {
+    await test('tabbladopname: aanloop vóór het inpunt, zwarte balken (met kop en tellers) eraf, daarna alles terug', async () => {
       const r = await page.evaluate(async () => {
         __mount();
         await new Promise(r => setTimeout(r, 300));
         player.v.pause(); player.v.currentTime = 1; await new Promise(r => setTimeout(r, 150)); player.io.set('i');
         player.v.currentTime = 2; await new Promise(r => setTimeout(r, 150)); player.io.set('o');
         player.io.toggle();   // lus uit: moet na afloop weer uit zijn
-        // Nagebootste opname van "dit tabblad": een canvas dat groen is, met cropTo.
+        // Nagebootste opname van "dit tabblad": staand en zwart, met een groene liggende video in het midden en een witte
+        // kop en tellers in de balken (zoals de TikTok-speler).
         const c = document.createElement('canvas'); c.width = 180; c.height = 320;
         const g = c.getContext('2d');
-        let run = true; (function draw() { g.fillStyle = '#20c040'; g.fillRect(0, 0, 180, 320); if (run) requestAnimationFrame(draw); })();
+        let run = true; (function draw() {
+          g.fillStyle = '#000'; g.fillRect(0, 0, 180, 320);
+          g.fillStyle = '#20c040'; g.fillRect(0, 100, 180, 120);
+          g.fillStyle = '#fff'; g.fillRect(8, 10, 60, 18); g.fillRect(150, 250, 20, 50);
+          if (run) requestAnimationFrame(draw);
+        })();
         const log = [];
         window.CropTarget = { fromElement: async (el) => { log.push('target:' + el.id); return {}; } };
         navigator.mediaDevices.getDisplayMedia = async (o) => {
@@ -133,10 +139,11 @@ export async function run() {
         const recClass = [];
         const obs = new MutationObserver(() => recClass.push(document.body.classList.contains('gif-rec')));
         obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-        const t0 = performance.now();
+        const t0 = performance.now(), seen = [];
+        const st = setInterval(() => { const s = $('#status').textContent; if (seen.at(-1) !== s) seen.push(s); }, 5);
         await exportGif({ fps: 10, w: 64 });
-        obs.disconnect(); run = false;
-        return { took: performance.now() - t0, log, recClass, last: gifState.last, loopOn: player.io.state.on, rate: player.v.playbackRate,
+        clearInterval(st); obs.disconnect(); run = false;
+        return { took: performance.now() - t0, seen, log, recClass, last: gifState.last, loopOn: player.io.state.on, rate: player.v.playbackRate,
           paused: player.v.paused, gif: await __readGif(window.__gifs.at(-1).b) };
       });
       ok(!r.last.error, 'fout: ' + r.last.error);
@@ -145,8 +152,29 @@ export async function run() {
       ok(r.gif.n >= 7 && r.gif.n <= 11, 'frames ' + r.gif.n);
       ok(Math.abs(r.gif.ms - 1000) <= 150, 'duur ' + r.gif.ms);
       ok(r.gif.first[1] > 150 && r.gif.first[0] < 80, 'opgenomen beeld (groen): ' + r.gif.first);
-      eq(r.gif.size, [64, 114]);
+      eq(r.gif.size[0], 64);
+      ok(r.gif.size[1] >= 38 && r.gif.size[1] <= 46, 'balken eraf, hoogte ' + r.gif.size[1]);
+      ok(r.seen.indexOf('gif: aanloop') >= 0 && r.seen.indexOf('gif: aanloop') < r.seen.indexOf('gif: opnemen'), 'aanloop vóór opnemen: ' + r.seen);
+      ok(r.took > 2400, 'aanloop van 1 s (inpunt op 1 s) plus 1 s opnemen: ' + Math.round(r.took));
       eq([r.loopOn, r.rate, r.paused], [false, 1, true]);
+    });
+
+    await test('balken herkennen: alleen symmetrisch, vanuit het midden', async () => {
+      const r = await page.evaluate(() => {
+        const W = 48, H = 86;
+        const frame = (paint) => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const v = paint(x, y); const i = (y * W + x) * 4; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; } return d; };
+        const box = (fn) => gifContentBox([frame(fn), frame(fn)], W, H);
+        return {
+          tiktok: box((x, y) => (y >= 22 && y < 64) || (y >= 2 && y < 8 && x < 20) || (y >= 70 && y < 80 && x >= 40) ? 200 : 0),
+          full: box(() => 150),
+          darkBottom: box((x, y) => y < 60 ? 150 : 0),       // donkere onderkant, geen balk boven: niets afsnijden
+          pillar: box((x) => x >= 6 && x < 42 ? 150 : 0),
+        };
+      });
+      eq(r.tiktok, [0, 22, 48, 64]);
+      eq(r.full, [0, 0, 48, 86]);
+      eq(r.darkBottom, [0, 0, 48, 86]);
+      eq(r.pillar, [6, 0, 42, 86]);
     });
 
     await test('opnemen geweigerd: nette melding, niets bezet', async () => {
