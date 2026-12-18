@@ -5,10 +5,10 @@ Download de ZIP van de branch `preview/inspo-1.1`, pak hem uit en open **index.h
 Voor een lokale webserver open je Terminal in de uitgepakte map en voer je uit:
 
 ```sh
-python3 -m http.server 8766 --bind 127.0.0.1
+python3 preview.py
 ```
 
-Open [de testversie](http://127.0.0.1:8766/) in Chrome. Stop de server met Ctrl+C. Gebruik voor de lokale preview specifiek poort 8766. Deze variant leest de versleutelde bestanden uit de uitgepakte map.
+Open [de testversie](http://localhost:8766/) in Chrome. Stop de server met Ctrl+C. Gebruik voor de lokale preview specifiek poort 8766. Deze variant leest de versleutelde bestanden uit de uitgepakte map. Bij het openen van een Instagram-reel zoekt de server de videolink in de openbare embed. Je browser speelt de video rechtstreeks in inspo af. Als Instagram geen openbare video levert, zie je de gewone embed.
 
 Beide varianten blokkeren GitHub-uploads. Gebruik de preview voor navigatie en weergave. Lokale proefwijzigingen en vastgezette collecties blijven bij die browser en dat adres. Ze gaan niet mee naar de live site. De sync-extensie is niet actief op deze testadressen. Bij openen als bestand kunnen externe videospelers beperkt zijn.
 

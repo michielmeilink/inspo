@@ -1108,7 +1108,13 @@ function setupStage(p) {
     mountPlayer(crop, p, { items: [{ frame: p.src, vid: p.vid, video: 'frame', w: p.w, h: p.h, dur: p.dur }] }, 0);
     return;
   }
-  if (!ext.ready) { mountEmbed(crop, p, true); return; }
+  if (!ext.ready) {
+    if (preview && location.protocol === 'http:' && (p.type === 'reel' || p.mt === 2)) {
+      const video = '/__inspo/reel/' + encodeURIComponent(p.code);
+      mountPlayer(crop, p, { items: [{ video, dur: p.dur, previewReel: true }] }, 0);
+    } else mountEmbed(crop, p, true);
+    return;
+  }
   crop.classList.add('loading');
   getMedia(p.code).then((m) => {
     if (token !== stageToken) return;
@@ -1211,6 +1217,13 @@ function mountPlayer(crop, p, m, idx) {
 
   const v = it.frame ? new FrameMedia(it.frame, it.vid, wrap.querySelector('.vp-host')) : wrap.querySelector('video');
   player = { wrap, v, slide, go };
+  if (it.previewReel) {
+    v.addEventListener('loadedmetadata', () => {
+      if (player?.v === v && v.videoWidth && v.videoHeight) {
+        crop.style.setProperty('--r', v.videoWidth / v.videoHeight);
+      }
+    });
+  }
   wrap.querySelector('.vp-shield')?.addEventListener('click', togglePlay);
   // Reageert de TikTok-speler niet (bijv. door zijn cookiemelding), dan mag je direct in het kader klikken.
   if (it.frame === 'tt') setTimeout(() => { if (player && player.v === v && !v.ready) wrap.classList.add('native'); }, 5000);
@@ -1310,6 +1323,7 @@ function mountPlayer(crop, p, m, idx) {
     if (!player || player.v !== v) return;
     destroyPlayer();
     if (it.frame) { frameBlocked(crop, p, v.errorCode); return; }
+    $('#sKeys').hidden = true;
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -1504,7 +1518,7 @@ const gifOpts = () => ({ fps: 15, w: 480, ...store.get('gif', {}) });
 const canTabCapture = () => !!navigator.mediaDevices?.getDisplayMedia && typeof CropTarget !== 'undefined';
 function gifRoute(it) {
   if (isMobile() || !it.video) return null;
-  if (it.frame) return canTabCapture() ? 'tab' : null;
+  if (it.frame || it.previewReel) return canTabCapture() ? 'tab' : null;
   return 'file';
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

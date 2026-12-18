@@ -157,6 +157,44 @@ export async function run() {
       eq(r, [1, 1]);
     });
 
+    await test('lokale preview speelt de reel in de eigen verhouding af en valt bij een fout terug op de embed', async () => {
+      const local = await browser.newPage();
+      local.setDefaultTimeout(5000);
+      const video = await page.evaluate(async () => Array.from(new Uint8Array(await (await fetch(window.__vid)).arrayBuffer())));
+      try {
+        await local.route('**/*', async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== 'http://localhost:8766') return route.abort();
+          if (url.pathname === '/__inspo/reel/TEST') {
+            return route.fulfill({ contentType: 'video/webm', body: Buffer.from(video) });
+          }
+          return route.fulfill({ response: await local.request.get(base + url.pathname) });
+        });
+        await local.goto('http://localhost:8766/index.html');
+        await local.waitForSelector('#pw[hidden]', { state: 'attached' });
+        await local.evaluate(async () => {
+          state.blob = null;
+          await unlock('testtest123', false);
+          for (const code of ['TEST', 'MISSING']) {
+            state.db.posts[code] = {
+              code, type: 'reel', w: 900, h: 720, collections: [], tags: [],
+              savedAt: code === 'TEST' ? 2 : 1,
+            };
+          }
+          render();
+        });
+        await local.locator('#wall .tile').first().click();
+        await local.waitForFunction(() => player?.v?.videoWidth > 0, null, { timeout: 5000 });
+        eq(await local.locator('#sCrop iframe').count(), 0);
+        const box = await local.locator('#sCrop').boundingBox();
+        ok(Math.abs(box.width - box.height * 9 / 16) < 1, 'volg de videomaten, ook bij afwijkende postgegevens');
+        eq(await local.locator('#sCrop video').evaluate(v => getComputedStyle(v).objectFit), 'contain');
+        await local.keyboard.press('ArrowRight');
+        await local.locator('#sCrop iframe').waitFor({ state: 'attached', timeout: 5000 });
+        eq(await local.locator('#sCrop video').count(), 0);
+        ok(await local.isHidden('#sKeys'));
+      } finally { await local.close(); }
+    });
     eq(errors, []);
     await page.close();
   } finally {
