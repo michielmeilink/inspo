@@ -3157,6 +3157,13 @@ function viewName() {
 }
 
 const pinned = new Set(store.get('pinned', []));
+// Ook bestaande previews krijgen de snelkoppelingen één keer. Losmaken blijft mogelijk.
+if (!store.get('initialPins', false)) {
+  pinned.add('Video inspiratie');
+  pinned.add('Animatie inspiratie');
+  store.set('pinned', [...pinned]);
+  store.set('initialPins', true);
+}
 let folded = store.get('folded', null);
 function renderRail() {
   const posts = visiblePosts();
@@ -3170,7 +3177,11 @@ function renderRail() {
   for (const [id, label, n] of rows) {
     const current = id === state.view;
     const button = `<button class="${current ? 'on' : ''}" data-view="${esc(id)}" aria-current="${current}"><span>${esc(label)}</span><span class="n">${n}</span></button>`;
-    if (id === 'all' || id === '__none') { fixed.push(button); continue; }
+    if (id === 'all') { fixed.push(button); continue; }
+    if (id === '__none') {
+      rest.push(`<div class="coll-row">${button}</div>`);
+      continue;
+    }
     const pin = pinned.has(id);
     const action = esc(label + (pin ? ' losmaken' : ' vastzetten'));
     const row = `<div class="coll-row${pin || current ? ' keep' : ''}">${button}<button class="pin" data-pin="${esc(id)}" aria-pressed="${pin}" aria-label="${action}" title="${action}">${pin ? '★' : '☆'}</button></div>`;
@@ -3178,7 +3189,8 @@ function renderRail() {
   }
   const closed = folded ?? rest.length > 8;
   nav.classList.toggle('folded', closed);
-  const toggle = rest.length ? `<button id="collToggle" aria-expanded="${!closed}"><span>collecties (${rest.length})</span><span>${closed ? '+' : '−'}</span></button>` : '';
+  const remaining = rest.length - (none && state.db.collections.length ? 1 : 0);
+  const toggle = rest.length ? `<button id="collToggle" aria-expanded="${!closed}"><span>collecties${remaining ? ` (${remaining})` : ''}</span><span>${closed ? '+' : '−'}</span></button>` : '';
   nav.innerHTML = fixed.join('') + toggle + rest.join('');
   requestAnimationFrame(revealActiveColl);
 

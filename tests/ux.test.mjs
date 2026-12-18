@@ -6,16 +6,30 @@ export async function run() {
     const { page: p, errors } = await boot(browser, 'http://127.0.0.1:' + srv.address().port);
     p.setDefaultTimeout(4000);
     const blob = await p.evaluate(async () => {
-      state.db.collections = ['Film', 'Fonts', ...Array.from({ length: 48 }, (_,i) => 'Collectie ' + i)];
+      state.db.collections = ['Film', 'Fonts', 'Video inspiratie', 'Animatie inspiratie', ...Array.from({ length: 48 }, (_,i) => 'Collectie ' + i)];
       for (let i=0;i<32;i++) {
         const code = 'x' + i;
         state.db.posts[code] = {code, owner:'maker', caption:i<12?'drone':'type', collections:[i<12?'Film':'Fonts'], tags:[], src:'tt', cl:[i%2?'blauw':'rood'], cv:COLOR_V};
       }
+      Object.assign(state.db.posts.x31, { src: undefined, collections: [], gone: true });
       render();
       return encryptDb(state.db, 'testtest123');
     });
     const click = s => p.locator(s).first().click();
     const count = () => p.locator('#viewCount').innerText();
+    await test('inspiratie direct bereikbaar, zonder collectie onderaan', async () => {
+      ok(await p.isVisible('[data-view="Video inspiratie"]'));
+      ok(await p.isVisible('[data-view="Animatie inspiratie"]'));
+      ok(!await p.isVisible('[data-view="__none"]'));
+      await click('[data-view="Video inspiratie"]');
+      eq(await p.innerText('#viewTitle'), 'Video inspiratie');
+      await click('#collToggle');
+      eq(await p.locator('#colls [data-view]').last().getAttribute('data-view'), '__none');
+      await click('[data-view="__none"]');
+      await click('#collToggle');
+      ok(!await p.isVisible('[data-view="__none"]'));
+      await click('[data-view="all"]');
+    });
     await test('lange lijst, pin, vast zoekveld en voet', async () => {
       await click('#collToggle');
       await click('[data-pin="Film"]');
