@@ -10,10 +10,13 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const DATA_FILE = 'data.enc';
 const DEFAULT_GH = { owner: 'michielmeilink', repo: 'inspo', branch: 'main', token: '' };
 
+// Lokale preview via dubbelklik of de aparte testpoort. Geen koppeling of gedeelde voorkeuren.
+const preview = location.protocol === 'file:' || (['localhost', '127.0.0.1'].includes(location.hostname) && location.port === '8766');
+const prefix = preview ? 'insp.preview.' : 'insp.';
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('insp.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('insp.' + k, JSON.stringify(v)); } catch {} },
-  del(k) { try { localStorage.removeItem('insp.' + k); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem(prefix + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(prefix + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(prefix + k); } catch {} },
 };
 
 const state = {
@@ -57,7 +60,7 @@ async function decryptDb(text, pw) {
 }
 
 /* ---------- GitHub ---------- */
-const gh = () => store.get('gh', null);
+const gh = () => preview ? DEFAULT_GH : store.get('gh', null);
 const ghOk = () => { const c = gh(); return !!(c && c.owner && c.repo && c.token); };
 function ghUrl(c, path = DATA_FILE) { return `https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/contents/${path}`; }
 function ghHeaders(c, accept = 'application/vnd.github+json') {
@@ -86,9 +89,12 @@ async function ghGet() {
 function setCache(blob, sha) {
   store.del('cacheSha');
   store.set('cache', blob);
-  if (sha && store.get('cache', null) === blob) store.set('cacheSha', sha);
+  const cached = store.get('cache', null) === blob;
+  if (sha && cached) store.set('cacheSha', sha);
+  return cached;
 }
 async function ghPut(text) {
+  if (preview) throw new Error('Lokale preview, upload uitgeschakeld.');
   const c = gh();
   const body = { message: `Update inspiratie (${new Date().toISOString().slice(0, 16)})`, content: b64(te.encode(text)), branch: c.branch || 'main' };
   if (state.sha) body.sha = state.sha;
@@ -365,7 +371,16 @@ const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
 
 /* ---------- Opslaan ---------- */
 let saveTimer = null;
-function setStatus(text, cls = '') { const el = $('#status'); el.textContent = text; el.className = 'status ' + cls; }
+function setStatus(text, cls = '') {
+  const el = $('#status'), action = $('#statusAction');
+  el.textContent = text;
+  el.className = 'status ' + cls;
+  const retry = text.startsWith('opslaan mislukt');
+  const link = !preview && !ghOk() && cls === 'warn' && text.includes('lokaal');
+  action.hidden = !retry && !link;
+  action.textContent = retry ? 'opnieuw proberen' : 'koppel GitHub';
+  action.onclick = retry ? () => { clearTimeout(saveTimer); save(); } : openSettings;
+}
 function markDirty() { invalidateHay(); setStatus('niet opgeslagen', 'warn'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 1200); }
 window.addEventListener('beforeunload', (e) => { if (saveTimer || state.saving || sync.running) { e.preventDefault(); e.returnValue = ''; } });
 
@@ -377,7 +392,7 @@ async function save() {
   try {
     state.db.updatedAt = Date.now();
     let blob = await encryptDb(state.db, state.password);
-    setCache(blob, null);
+    const cached = setCache(blob, null);
     if (ghOk()) {
       await ghLocked(async () => {
         try { await ghPut(blob); setCache(blob, state.sha); }
@@ -395,7 +410,8 @@ async function save() {
       if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
       else if (!sync.running) setStatus('opgeslagen', 'ok');
     } else {
-      setStatus('alleen in deze browser opgeslagen', 'warn');
+      if (!cached) throw new Error('geen ruimte in deze browser');
+      setStatus(preview ? 'preview · lokaal bewaard' : 'alleen lokaal bewaard', 'warn');
     }
   } catch (e) {
     setStatus('opslaan mislukt: ' + e.message, 'err');
@@ -408,9 +424,12 @@ async function save() {
 async function loadBlob() {
   let blob = null, err = null;
   try {
+    if (preview) blob = store.get('cache', null);
+    if (blob) { state.blob = blob; return null; }
     if (ghOk()) blob = await ghGet();
     else {
-      const r = await fetch(DATA_FILE, { cache: 'no-cache' });
+      const source = location.protocol === 'file:' ? 'https://raw.githubusercontent.com/michielmeilink/inspo/main/data.enc' : DATA_FILE;
+      const r = await fetch(source, { cache: 'no-cache' });
       if (r.ok) blob = await r.text();
     }
   } catch (e) { err = e; }
@@ -423,6 +442,11 @@ function showLock(msg = '') {
   document.body.classList.add('locked');
   $('#app').hidden = true;
   $('#lock').hidden = false;
+  if (preview && !state.blob) {
+    $('#lockIntro').textContent = 'Bibliotheek niet bereikbaar. Controleer je verbinding en herlaad de pagina.';
+    $('#pw').hidden = $('#lockBtn').hidden = $('.check').hidden = true;
+    return;
+  }
   const isNew = !state.blob;
   $('#lockIntro').textContent = isNew
     ? 'Nog geen data gevonden. Kies een wachtwoord om je dashboard te versleutelen.'
@@ -451,7 +475,7 @@ async function unlock(pw, remember) {
   $('#app').hidden = false;
   render();
   if (!state.blob) save();
-  else setStatus(ghOk() ? 'gesynchroniseerd' : 'niet gekoppeld aan GitHub', ghOk() ? 'ok' : 'warn');
+  else setStatus(ghOk() ? 'gesynchroniseerd' : (preview ? 'preview · alleen lokaal' : 'alleen lokale opslag'), ghOk() ? 'ok' : 'warn');
   if (!Object.keys(state.db.posts).length) showEmptyHint();
   initNav();
   render();
@@ -578,7 +602,7 @@ function thumbUrl(name) {
     if (!plain) {
       const c = gh() || DEFAULT_GH;
       const branch = c.branch || 'main';
-      let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
+      let r = await fetch(preview && location.protocol !== 'file:' ? `thumbs/${name}.bin` : `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
       if (!r.ok && ghOk()) r = await fetch(`${ghUrl(c, `thumbs/${name}.bin`)}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json') });
       if (!r.ok) throw new Error('thumbnail ' + r.status);
       const enc = await r.arrayBuffer();
@@ -634,6 +658,7 @@ async function ghJson(url, opts = {}) {
   return r.json();
 }
 async function ghCommitFiles(files, message) {
+  if (preview) throw new Error('Lokale preview, upload uitgeschakeld.');
   const c = gh();
   const base = `https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/git`;
   const branch = c.branch || 'main';
@@ -1947,7 +1972,7 @@ async function fetchEnc(name) {
   if (local) return local;
   const c = gh() || DEFAULT_GH;
   const branch = c.branch || 'main';
-  let r = await fetch(`https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
+  let r = await fetch(preview && location.protocol !== 'file:' ? `thumbs/${name}.bin` : `https://raw.githubusercontent.com/${c.owner}/${c.repo}/${branch}/thumbs/${name}.bin`);
   if (!r.ok && ghOk()) r = await fetch(`${ghUrl(c, `thumbs/${name}.bin`)}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json') });
   if (!r.ok) { const e = new Error('pakket ' + r.status); e.status = r.status; throw e; }
   const enc = await r.arrayBuffer();
@@ -2434,6 +2459,7 @@ function facetGroup(id, name, inner, collapsible) {
 function renderActive() {
   const el = $('#active');
   const chips = [
+    ...(state.q.trim() ? [[`„${state.q.trim()}”`, 'q', '1']] : []),
     ...(state.tag ? [[`#${state.tag}`, 'tag', state.tag]] : []),
     ...state.cf.map(c => [c, 'cf', c]),
     ...state.lf.map(k => [displayLabel(k), 'lf', k]),
@@ -2471,14 +2497,18 @@ function onActiveClick(e) {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.vqGo) { searchByImage(state.q.trim()); return; }
-  if (t.dataset.clear) { state.cf = []; state.lf = []; state.tag = null; state.like = null; state.vq = null; }
+  if (t.dataset.everywhere) {
+    state.view = 'all';
+    store.set('view', 'all');
+  } else if (t.dataset.rmQ) setQuery('');
+  else if (t.dataset.clear) { setQuery(''); state.cf = []; state.lf = []; state.tag = null; state.like = null; state.vq = null; }
   else if (t.dataset.rmTag != null) state.tag = null;
   else if (t.dataset.rmLike) state.like = null;
   else if (t.dataset.rmVq) state.vq = null;
   else if (t.dataset.rmCf) toggleIn(state.cf, t.dataset.rmCf);
   else if (t.dataset.rmLf) toggleIn(state.lf, t.dataset.rmLf);
   else return;
-  pushNav(); render();
+  pushNav(); render(); scrollTo({ top: 0 });
 }
 // Filter kiezen vanuit de speler: speler sluiten, filter aan, terug naar de wall.
 function filterFromScreen(kind, val) {
@@ -3090,15 +3120,26 @@ function inView(p) {
   if (state.view === '__none') return !p.collections.length && !p.src;
   return inColl(p, state.view);
 }
-function computeList() {
+// Eén willekeurige rang per post tot de gebruiker opnieuw schudt.
+const shuffleRanks = new Map();
+function matchesIn(scope) {
   const terms = state.q.toLowerCase().split(/\s+/).filter(Boolean).map(t => t.replace(/^[#@]/, ''));
-  let arr = visiblePosts().filter(inView);
+  let arr = visiblePosts().filter(scope);
   if (state.tag) arr = arr.filter(p => p.tags.includes(state.tag));
   if (state.cf.length || state.lf.length) arr = arr.filter(passesFacets);
   if (terms.length) arr = arr.filter(p => { const hay = hayOf(p); return terms.every(t => hay.includes(t)); });
   if (state.like || state.vq) {
     if (needClip()) return [];
     return state.like ? rankLike(arr) : rankText(arr);
+  }
+  return arr;
+}
+function computeList() {
+  const arr = matchesIn(inView);
+  if (state.like || state.vq) return arr;
+  if (state.sort === 'shuffle') {
+    for (const p of arr) if (!shuffleRanks.has(p.code)) shuffleRanks.set(p.code, Math.random());
+    return arr.sort((a, b) => shuffleRanks.get(a.code) - shuffleRanks.get(b.code));
   }
   const by = {
     new: (a, b) => (b.savedAt || 0) - (a.savedAt || 0),
@@ -3115,6 +3156,8 @@ function viewName() {
   return state.view;
 }
 
+const pinned = new Set(store.get('pinned', []));
+let folded = store.get('folded', null);
 function renderRail() {
   const posts = visiblePosts();
   const rows = [['all', 'alles', posts.length]];
@@ -3122,8 +3165,21 @@ function renderRail() {
   const none = posts.filter(p => !p.collections.length && !p.src).length;
   if (none && state.db.collections.length) rows.push(['__none', 'zonder collectie', none]);
   if (!rows.some(r => r[0] === state.view)) state.view = 'all';
-  $('#colls').innerHTML = rows.map(([id, label, n]) =>
-    `<button class="${id === state.view ? 'on' : ''}" data-view="${esc(id)}"><span>${esc(label)}</span><span class="n">${n}</span></button>`).join('');
+  const nav = $('#colls');
+  const fixed = [], rest = [];
+  for (const [id, label, n] of rows) {
+    const current = id === state.view;
+    const button = `<button class="${current ? 'on' : ''}" data-view="${esc(id)}" aria-current="${current}"><span>${esc(label)}</span><span class="n">${n}</span></button>`;
+    if (id === 'all' || id === '__none') { fixed.push(button); continue; }
+    const pin = pinned.has(id);
+    const action = esc(label + (pin ? ' losmaken' : ' vastzetten'));
+    const row = `<div class="coll-row${pin || current ? ' keep' : ''}">${button}<button class="pin" data-pin="${esc(id)}" aria-pressed="${pin}" aria-label="${action}" title="${action}">${pin ? '★' : '☆'}</button></div>`;
+    (pin ? fixed : rest).push(row);
+  }
+  const closed = folded ?? rest.length > 8;
+  nav.classList.toggle('folded', closed);
+  const toggle = rest.length ? `<button id="collToggle" aria-expanded="${!closed}"><span>collecties (${rest.length})</span><span>${closed ? '+' : '−'}</span></button>` : '';
+  nav.innerHTML = fixed.join('') + toggle + rest.join('');
   requestAnimationFrame(revealActiveColl);
 
   const counts = new Map();
@@ -3279,6 +3335,10 @@ const embedIO = new IntersectionObserver((entries) => {
 
 function render() {
   if (!state.db) return;
+  const ranked = !!(state.like || state.vq);
+  $('#sort').hidden = ranked;
+  $('#reshuffle').hidden = ranked || state.sort !== 'shuffle';
+  $('.zoom').hidden = $('#mCols').hidden = state.mode === 'index';
   renderRail();
   state.list = computeList();
   renderFacets();
@@ -3312,11 +3372,20 @@ function render() {
         ? '<h2>Beeldmodel laden…</h2>'
       : state.like && !vis.vecs.has(state.like)
         ? '<h2>Nog geen vingerafdruk</h2><p>Deze post heeft nog geen vingerafdruk van het beeldmodel.</p>'
-      : `<h2>Niets gevonden</h2><p>Geen posts met ${state.q ? `„${esc(state.q)}”` : 'deze filters'}${state.cf.length || state.lf.length || state.tag ? ' en de gekozen filters' : ''} in ${esc(viewName())}.</p>
-         ${state.cf.length || state.lf.length || state.tag ? '<p><button class="text" data-clear="1" onclick="state.cf=[];state.lf=[];state.tag=null;pushNav();render()">wis de filters</button></p>' : ''}`
+      : noResults()
       : `<h2>Nog leeg</h2><p>Sleep je Instagram-export (.zip) hierheen, of kies <b>importeer</b> linksonder.
          Vraag de export aan via Accountcentrum → Je informatie downloaden → Opgeslagen → JSON.</p>`;
   } else empty.hidden = true;
+}
+function noResults() {
+  const other = state.view === 'all' ? 0 : matchesIn(() => true).length;
+  const filters = state.cf.length || state.lf.length || state.tag || state.like || state.vq;
+  const actions = [];
+  if (other) actions.push(`<button class="text" data-everywhere="1">zoek in alles (${other})</button>`);
+  if (state.q.trim()) actions.push('<button class="text" data-rm-q="1">wis zoekopdracht</button>');
+  if (filters) actions.push('<button class="text" data-clear="1">wis alles</button>');
+  if (!actions.length && state.view !== 'all') actions.push('<button class="text" data-everywhere="1">toon alles</button>');
+  return `<h2>Niets gevonden</h2><p>Geen posts${state.q.trim() ? ' voor „' + esc(state.q.trim()) + '”' : ''}${filters ? ' met deze filters' : ''} in ${esc(viewName())}.</p><div class="row">${actions.join('')}</div>`;
 }
 function showEmptyHint() { render(); }
 
@@ -3351,10 +3420,11 @@ function hidePeek() { clearTimeout(peekTimer); $('#peek').hidden = true; }
  * Elke collectie, tag of weergave is een stap in de browsergeschiedenis, net als een geopende post.
  * Zo gaat de terugknop (ook de veeggebaar op mobiel) naar de vorige stap in plaats van de site uit. */
 let fromHistory = false;
-const navState = () => ({ view: state.view, tag: state.tag, mode: state.mode, cf: [...state.cf], lf: [...state.lf], like: state.like, vq: state.vq });
-const navKey = (st) => JSON.stringify([st.view || 'all', st.tag || null, st.mode || '', st.cf || [], st.lf || [], st.like || null, st.vq || null]);
+const navState = () => ({ q: state.q, view: state.view, tag: state.tag, mode: state.mode, cf: [...state.cf], lf: [...state.lf], like: state.like, vq: state.vq });
+const navKey = (st) => JSON.stringify([st.q || '', st.view || 'all', st.tag || null, st.mode || '', st.cf || [], st.lf || [], st.like || null, st.vq || null]);
 function navUrl(st, code) {
   const q = new URLSearchParams();
+  if (st.q) q.set('q', st.q);
   if (st.view && st.view !== 'all') q.set('c', st.view);
   if (st.tag) q.set('t', st.tag);
   if (st.mode === 'index') q.set('m', 'index');
@@ -3363,6 +3433,7 @@ function navUrl(st, code) {
   if (st.like) q.set('s', st.like);
   if (st.vq) q.set('v', st.vq);
   const qs = q.toString();
+  if (location.protocol === 'file:') return '#?' + qs + (code ? '#' + code : '');
   return location.pathname + (qs ? '?' + qs : '') + (code ? '#' + code : '');
 }
 function pushNav() {
@@ -3373,7 +3444,8 @@ function pushNav() {
   history.pushState(st, '', navUrl(st));
 }
 function initNav() {
-  const q = new URLSearchParams(location.search);
+  const q = new URLSearchParams(location.protocol === 'file:' ? location.hash.slice(2).split('#')[0] : location.search);
+  setQuery(q.get('q') || '');
   if (q.has('c')) state.view = q.get('c');
   if (q.has('t')) state.tag = q.get('t');
   if (q.get('m') === 'index') state.mode = 'index';
@@ -3390,6 +3462,7 @@ window.addEventListener('popstate', (e) => {
   try {
     const changed = navKey({ ...st, mode: st.mode || state.mode }) !== navKey(navState());
     if (!$('#screen').hidden && !st.post) closeScreen(!changed);
+    setQuery(st.q || '');
     state.view = st.view || 'all'; state.tag = st.tag || null;
     state.cf = [...(st.cf || [])]; state.lf = [...(st.lf || [])];
     state.like = st.like || null; state.vq = st.vq || null;
@@ -3656,6 +3729,22 @@ function toggleRailPanel(cls, force) {
 }
 function setView(v) { state.view = v; store.set('view', v); state.tag = null; pushNav(); render(); scrollTo({ top: 0 }); }
 
+let qTimer, editingSearch = false;
+function setQuery(value) {
+  clearTimeout(qTimer);
+  editingSearch = false;
+  state.q = $('#q').value = value;
+}
+function commitSearch() {
+  clearTimeout(qTimer);
+  if (state.q === $('#q').value) return;
+  state.q = $('#q').value;
+  if (editingSearch) history.replaceState(navState(), '', navUrl(navState()));
+  else pushNav();
+  editingSearch = true;
+  render();
+  scrollTo({ top: 0 });
+}
 function bind() {
   setCols(store.get('cols', 6));
   setMCols(store.get('mcols', 3));
@@ -3673,14 +3762,38 @@ function bind() {
   });
   $('#lockSettings').addEventListener('click', openSettings);
 
-  $('#colls').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view); });
+  $('#colls').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.view) return setView(b.dataset.view);
+    if (b.id === 'collToggle') {
+      folded = !$('#colls').classList.contains('folded');
+      store.set('folded', folded);
+    } else if (b.dataset.pin) {
+      const id = b.dataset.pin;
+      if (pinned.has(id)) pinned.delete(id); else pinned.add(id);
+      store.set('pinned', [...pinned]);
+    } else return;
+    renderRail();
+    const next = b.id ? $('#collToggle') : $$('#colls [data-pin]').find(el => el.dataset.pin === b.dataset.pin);
+    (next?.offsetWidth ? next : $('#collToggle'))?.focus({ preventScroll: true });
+  });
   $('#tags').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tag]'); if (!b) return;
     state.tag = state.tag === b.dataset.tag ? null : b.dataset.tag; pushNav(); render(); scrollTo({ top: 0 });
   });
-  let qTimer;
-  $('#q').addEventListener('input', (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.q = e.target.value; render(); }, 140); });
-  $('#sort').addEventListener('change', (e) => { state.sort = e.target.value; store.set('sort', state.sort); render(); });
+  $('#q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(commitSearch, 140); });
+  $('#q').addEventListener('blur', () => { commitSearch(); editingSearch = false; });
+  $('#q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) $('#q').blur(); });
+  $('#empty').addEventListener('click', onActiveClick);
+  $('#help').onclick = () => $('#shortcuts').showModal();
+  $('#reshuffle').onclick = () => { shuffleRanks.clear(); render(); scrollTo({ top: 0 }); };
+  $('#sort').addEventListener('change', e => {
+    state.sort = e.target.value;
+    store.set('sort', state.sort);
+    if (state.sort === 'shuffle') shuffleRanks.clear();
+    render(); scrollTo({ top: 0 });
+  });
   $('#cols').addEventListener('input', (e) => { setCols(+e.target.value); store.set('cols', +e.target.value); });
   $('#modeWall').addEventListener('click', () => { state.mode = 'wall'; store.set('mode', 'wall'); pushNav(); render(); });
   $('#modeIndex').addEventListener('click', () => { state.mode = 'index'; store.set('mode', 'index'); pushNav(); render(); });
@@ -3747,6 +3860,12 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+    if (e.key === '?' && !typing && state.db && !$('#settings').open && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (!e.repeat) $('#shortcuts').open ? $('#shortcuts').close() : $('#shortcuts').showModal();
+      return;
+    }
+    if ($('#shortcuts').open) return;
     if (!$('#screen').hidden) {
       if (e.key === 'Escape') { e.preventDefault(); if (typing) document.activeElement.blur(); else closeScreen(); }
       else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 's' && vis.vecs.has(state.list[state.openIdx]?.code)) { e.preventDefault(); likeFromScreen(state.list[state.openIdx].code); }
@@ -3757,7 +3876,7 @@ function bind() {
       return;
     }
     if (e.key === '/' && !typing && state.db && !$('#settings').open) { e.preventDefault(); $('#q').focus(); }
-    if (e.key === 'Escape' && document.activeElement === $('#q')) { $('#q').value = ''; state.q = ''; render(); $('#q').blur(); }
+    if (e.key === 'Escape' && document.activeElement === $('#q')) { e.preventDefault(); setQuery(''); pushNav(); render(); $('#q').blur(); }
   });
 
   // Import
@@ -3878,6 +3997,13 @@ function bind() {
 (async function init() {
   bind();
   window.postMessage({ __inspo: 'req', cmd: 'hello' }, location.origin);
+  if (preview) {
+    $('#lockSettings').hidden = true;
+    $('#gOwner').closest('section').hidden = true;
+    $('#remember').checked = false;
+    $('.mark').textContent = 'inspo · 1.1';
+    $('#lockIntro').after(Object.assign(document.createElement('p'), { className: 'dim small', textContent: 'Lokale preview · geen uploads naar GitHub' }));
+  }
   if (!gh()) store.set('gh', { ...DEFAULT_GH });
   const err = await loadBlob();
   showLock(err ? 'Kon de data niet ophalen: ' + err.message + '. De lokale kopie wordt gebruikt als die er is.' : '');
