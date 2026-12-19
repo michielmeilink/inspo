@@ -10,14 +10,18 @@ export async function run() {
     console.log('app.js — in/uit-lus en snelheid');
     const { page, errors } = await boot(browser, base);
     await page.evaluate(async () => {
-      const c = document.createElement('canvas'); c.width = 90; c.height = 160;
-      const g = c.getContext('2d');
-      const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm' });
-      const chunks = []; rec.ondataavailable = (e) => chunks.push(e.data);
-      let stop = false; const t0 = performance.now();
-      (function draw() { g.fillStyle = `hsl(${(performance.now() - t0) / 10},70%,50%)`; g.fillRect(0, 0, 90, 160); if (!stop) requestAnimationFrame(draw); })();
-      rec.start(); await new Promise(r => setTimeout(r, 4200)); stop = true; rec.stop(); await new Promise(r => { rec.onstop = r; });
-      window.__vid = URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
+      async function record(width, height, ms) {
+        const c = document.createElement('canvas'); c.width = width; c.height = height;
+        const g = c.getContext('2d');
+        const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm' });
+        const chunks = []; rec.ondataavailable = (e) => chunks.push(e.data);
+        let stop = false; const t0 = performance.now();
+        (function draw() { g.fillStyle = `hsl(${(performance.now() - t0) / 10},70%,50%)`; g.fillRect(0, 0, width, height); if (!stop) requestAnimationFrame(draw); })();
+        rec.start(); await new Promise(r => setTimeout(r, ms)); stop = true; rec.stop(); await new Promise(r => { rec.onstop = r; });
+        rec.stream.getTracks().forEach(t => t.stop());
+        return URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
+      }
+      [window.__vid, window.__wide] = await Promise.all([record(90, 160, 4200), record(160, 90, 800)]);
       state.db.posts.LOOP = { code: 'LOOP', type: 'reel', owner: 'x', caption: '', savedAt: 1, collections: [], tags: [] };
       render();
       openPost(state.list.findIndex(p => p.code === 'LOOP'));
@@ -155,6 +159,105 @@ export async function run() {
         return [player.io.state.i, player.v.playbackRate];
       });
       eq(r, [1, 1]);
+    });
+
+    await test('online met extensie volgt de speler het videobestand, ook bij een verkeerde cover', async () => {
+      eq(await page.evaluate(() => [preview, ghOk(), $('.mark').textContent]), [false, true, 'inspo · 1.1']);
+      await page.evaluate(() => {
+        window.__mock.media = async ({ code }) => ({
+          media: { ...S.ig(code), items: [{ video: code === 'WIDE' ? __wide : __vid, w: 4, h: 5 }] },
+        });
+        for (const code of ['WIDE', 'TALL']) state.db.posts[code] = { ...state.db.posts.LOOP, code };
+        render();
+      });
+      for (const [code, ratio] of [['WIDE', 16 / 9], ['TALL', 9 / 16]]) {
+        await page.evaluate(code => openPost(state.list.findIndex(p => p.code === code)), code);
+        await page.waitForFunction(() => player?.v?.videoWidth > 0, null, { timeout: 5000 });
+        eq(await page.locator('#sCrop iframe').count(), 0);
+        const box = await page.locator('#sCrop').boundingBox();
+        ok(Math.abs(box.width - box.height * ratio) < 1, code + ' volgt de videomaten');
+        eq(await page.evaluate(() => player.gif.route), 'file');
+        await page.waitForFunction(() => !player.v.paused && player.v.currentTime > 0, null, { timeout: 5000 });
+      }
+    });
+
+    await test('als de extensie alleen een cover geeft, probeert inspo de openbare videolink', async () => {
+      await page.route('https://reels.invalid/', route => route.fulfill({
+        json: { video: 'https://v.cdninstagram.com/movie' }, headers: { 'Access-Control-Allow-Origin': '*' },
+      }));
+      const bytes = await page.evaluate(async () => Array.from(new Uint8Array(await (await fetch(__wide)).arrayBuffer())));
+      await page.route('https://v.cdninstagram.com/movie', route => route.fulfill({ contentType: 'video/webm', body: Buffer.from(bytes) }));
+      await page.evaluate(() => {
+        $('meta[name="inspo-reels"]').content = 'https://reels.invalid/';
+        window.__mock.media = async ({ code }) => ({ media: { ...S.ig(code), items: [{ image: 'cover.jpg' }] } });
+        state.db.posts.COVER = { ...state.db.posts.LOOP, code: 'COVER' };
+        render();
+        openPost(state.list.findIndex(p => p.code === 'COVER'));
+      });
+      await page.waitForFunction(() => player?.v?.currentTime > 0, null, { timeout: 5000 });
+      eq(await page.evaluate(() => [player.gif.it.publicReel, mediaCache.has('COVER')]), [true, false]);
+    });
+
+    await test('bij geweigerd geluid start de actieve video gedempt, na pauze blijft hij stil', async () => {
+      const result = await page.evaluate(async () => {
+        const original = HTMLMediaElement.prototype.play, attempts = [];
+        HTMLMediaElement.prototype.play = function () {
+          attempts.push(this.muted);
+          if (!this.muted) return Promise.reject(new DOMException('Geluid geweigerd', 'NotAllowedError'));
+          return original.call(this);
+        };
+        try {
+          mountPlayer($('#sCrop'), currentPost(), { items: [{ video: __wide }] }, 0);
+          const v = player.v;
+          await new Promise(resolve => v.addEventListener('playing', resolve, { once: true }));
+          v.pause();
+          await new Promise(resolve => setTimeout(resolve, 200));
+          return [attempts, v.muted, v.paused, v.playsInline];
+        } finally { HTMLMediaElement.prototype.play = original; }
+      });
+      eq(result, [[false, true], true, true, true]);
+    });
+
+    await test('mobiel zonder extensie speelt een openbare reel stil af en houdt de embed aantikbaar', async () => {
+      const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const video = await page.evaluate(async () => Array.from(new Uint8Array(await (await fetch(__wide)).arrayBuffer())));
+      const origin = 'https://inspo.michielmeilink.com', calls = [];
+      mobile.setDefaultTimeout(5000);
+      try {
+        await mobile.route('**/*', async route => {
+          const req = route.request(), url = new URL(req.url());
+          if (url.origin === origin && ['/index.html', '/style.css', '/app.js'].includes(url.pathname))
+            return route.fulfill({ response: await mobile.request.get(base + url.pathname) });
+          if (url.hostname === 'reels.invalid') {
+            calls.push([req.method(), req.postData(), req.headers().referer || '']);
+            return route.fulfill({ headers: { 'Access-Control-Allow-Origin': origin },
+              json: { video: req.postData() === 'MOVIE' ? 'https://v.cdninstagram.com/movie' : 'https://other.invalid/bad' } });
+          }
+          if (url.hostname === 'v.cdninstagram.com') return route.fulfill({ contentType: 'video/webm', body: Buffer.from(video) });
+          return route.fulfill({ status: 404, body: '' });
+        });
+        await mobile.goto(origin + '/index.html');
+        await mobile.waitForSelector('#pw2:visible');
+        await mobile.evaluate(async () => {
+          $('meta[name="inspo-reels"]').content = 'https://reels.invalid/';
+          await unlock('testtest123', false);
+          for (const code of ['MOVIE', 'NEXT']) state.db.posts[code] = {
+            code, type: 'reel', collections: [], tags: [], savedAt: code === 'MOVIE' ? 2 : 1,
+          };
+          render();
+        });
+        eq(calls, []);
+        await mobile.locator('#wall .tile').first().tap();
+        await mobile.waitForFunction(() => player?.v?.currentTime > 0);
+        eq(await mobile.evaluate(() => [ext.ready, player.v.muted, player.v.playsInline, player.v.videoWidth]), [false, true, true, 160]);
+        eq(calls, [['POST', 'MOVIE', '']]);
+        await mobile.evaluate(() => openPost(1));
+        await mobile.locator('#sCrop iframe').waitFor({ state: 'attached' });
+        eq(await mobile.locator('#sCrop iframe').evaluate(f => {
+          const b = f.parentElement.getBoundingClientRect();
+          return [f.allow.includes('autoplay'), document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === f];
+        }), [true, true]);
+      } finally { await mobile.close(); }
     });
 
     await test('lokale preview speelt de reel in de eigen verhouding af en valt bij een fout terug op de embed', async () => {

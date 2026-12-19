@@ -8,7 +8,7 @@ export function exe() {
   const dir = readdirSync(base).filter(d => d.startsWith('chromium_headless_shell-')).sort().pop();
   return `${base}/${dir}/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
 }
-export const launch = () => chromium.launch({ executablePath: exe() });
+export const launch = () => chromium.launch({ executablePath: process.env.INSPO_BROWSER || exe() });
 
 const results = [];
 export async function test(name, fn) {

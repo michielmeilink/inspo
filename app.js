@@ -1071,7 +1071,7 @@ async function runSync(opts = {}) {
 }
 
 /* ---------- Eigen speler ----------
- * Met de extensie spelen we de video zelf af, met een tijdlijn. Zonder extensie: de Instagram-embed. */
+ * De extensie heeft voorrang. Voor openbare reels kan de webdienst een videolink leveren. */
 let stageToken = 0, player = null;
 const mediaCache = new Map();
 async function getMedia(code) {
@@ -1081,9 +1081,37 @@ async function getMedia(code) {
   mediaCache.set(code, { media, at: Date.now() });
   return media;
 }
+// Alleen de geopende reel. Zonder geconfigureerde dienst blijft de embed beschikbaar.
+function publicReelOrEmbed(crop, p, token) {
+  const fallback = () => {
+    if (token !== stageToken) return;
+    crop.classList.remove('loading');
+    mountEmbed(crop, p, true);
+  };
+  if (!(p.type === 'reel' || p.mt === 2) || !/^[A-Za-z0-9_-]{1,32}$/.test(p.code)) return fallback();
+  const play = video => {
+    if (token !== stageToken) return;
+    mountPlayer(crop, p, { items: [{ video, dur: p.dur, publicReel: true }] }, 0);
+  };
+  if (preview && location.protocol === 'http:') return play('/__inspo/reel/' + p.code);
+  const api = $('meta[name="inspo-reels"]')?.content;
+  if (preview || !api?.startsWith('https://') || !AbortSignal.timeout) return fallback();
+  crop.classList.add('loading');
+  fetch(api, {
+    method: 'POST', body: p.code, credentials: 'omit', referrerPolicy: 'no-referrer',
+    redirect: 'error', signal: AbortSignal.timeout(8000),
+  }).then(async response => {
+    if (!response.ok) return fallback();
+    const url = new URL((await response.json()).video);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+        !/\.(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname)) return fallback();
+    play(url.href);
+  }).catch(fallback);
+}
 function setupStage(p) {
   const crop = $('#sCrop');
   destroyPlayer(); unmountEmbed(crop);
+  delete crop.dataset.why;
   crop.dataset.code = p.code;
   crop.className = 'crop big';
   crop.style.setProperty('--r', p.w && p.h ? p.w / p.h : (p.type === 'p' ? 0.8 : 9 / 16));
@@ -1108,17 +1136,16 @@ function setupStage(p) {
     mountPlayer(crop, p, { items: [{ frame: p.src, vid: p.vid, video: 'frame', w: p.w, h: p.h, dur: p.dur }] }, 0);
     return;
   }
-  if (!ext.ready) {
-    if (preview && location.protocol === 'http:' && (p.type === 'reel' || p.mt === 2)) {
-      const video = '/__inspo/reel/' + encodeURIComponent(p.code);
-      mountPlayer(crop, p, { items: [{ video, dur: p.dur, previewReel: true }] }, 0);
-    } else mountEmbed(crop, p, true);
-    return;
-  }
+  if (!ext.ready) return publicReelOrEmbed(crop, p, token);
   crop.classList.add('loading');
   getMedia(p.code).then((m) => {
     if (token !== stageToken) return;
     if (applyMeta(p, m)) markDirty();
+    // Soms krijgt de extensie voor een reel alleen de cover terug.
+    if (m.items.length <= 1 && !m.items[0]?.video && (p.type === 'reel' || p.mt === 2)) {
+      mediaCache.delete(p.code);
+      return publicReelOrEmbed(crop, p, token);
+    }
     mountPlayer(crop, p, m, 0);
   }).catch((e) => {
     if (token !== stageToken) return;
@@ -1127,7 +1154,8 @@ function setupStage(p) {
     // Thumbnail laten staan; de embed probeert het nog. Lukt die ook niet, dan de echte reden in beeld
     // (eerst stond er "niet meer beschikbaar", ook als de post er gewoon nog was; 11 dec 2026).
     crop.dataset.why = whyNoVideo(e);
-    mountEmbed(crop, p, true);
+    if (e.code === 'rate') mountEmbed(crop, p, true);
+    else publicReelOrEmbed(crop, p, token);
     if (e.code === 'login' || e.code === 'rate') toast(e.message);
   });
 }
@@ -1140,7 +1168,7 @@ function mountPlayer(crop, p, m, idx) {
   const wrap = document.createElement('div');
   wrap.className = 'vp' + (it.frame ? ' frame' : '');
   if (it.video) {
-    wrap.innerHTML = `${it.frame ? '<div class="vp-host"></div><div class="vp-shield"></div>' : '<video playsinline loop preload="auto"></video>'}
+    wrap.innerHTML = `${it.frame ? '<div class="vp-host"></div><div class="vp-shield"></div>' : '<video autoplay playsinline loop preload="auto"></video>'}
       <div class="vp-ui">
         <div class="vp-row">
           <button class="vp-b" data-act="play"></button>
@@ -1217,7 +1245,8 @@ function mountPlayer(crop, p, m, idx) {
 
   const v = it.frame ? new FrameMedia(it.frame, it.vid, wrap.querySelector('.vp-host')) : wrap.querySelector('video');
   player = { wrap, v, slide, go };
-  if (it.previewReel) {
+  // De afmetingen van de Instagram-cover kunnen afwijken van de videostream.
+  if (!it.frame) {
     v.addEventListener('loadedmetadata', () => {
       if (player?.v === v && v.videoWidth && v.videoHeight) {
         crop.style.setProperty('--r', v.videoWidth / v.videoHeight);
@@ -1324,6 +1353,8 @@ function mountPlayer(crop, p, m, idx) {
     destroyPlayer();
     if (it.frame) { frameBlocked(crop, p, v.errorCode); return; }
     $('#sKeys').hidden = true;
+    mediaCache.delete(p.code);
+    if (!it.publicReel && n === 1) return publicReelOrEmbed(crop, p, stageToken);
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -1426,9 +1457,29 @@ function mountPlayer(crop, p, m, idx) {
   // volgende video's het geluid. Blokkeert de browser afspelen met geluid, dan gedempt verder (automuted).
   v.muted = isMobile() ? !mobileSound : store.get('muted', false);
   v.addEventListener('automuted', () => { if (isMobile()) mobileSound = false; });
+  if (!it.frame) v.defaultMuted = v.muted;
   v.src = it.video;
   syncUi();
-  v.play().catch(() => { v.muted = true; if (isMobile()) mobileSound = false; v.play().catch(syncUi); });
+  v.play().catch(async err => {
+    // Tijdens een wissel of handmatige pauze mag een oude play() niet opnieuw starten.
+    if (player?.v !== v || err.name !== 'NotAllowedError') return;
+    if (!v.muted) {
+      v.defaultMuted = v.muted = true;
+      if (isMobile()) mobileSound = false;
+      try { await v.play(); return; } catch (retry) {
+        if (player?.v !== v || retry.name !== 'NotAllowedError') return;
+      }
+    }
+    // Ook stil afspelen geweigerd (bijvoorbeeld energiebesparing).
+    if (!v.paused) return;
+    const start = document.createElement('button');
+    start.className = 'vp-start';
+    start.textContent = '▶ afspelen';
+    start.onclick = togglePlay;
+    wrap.append(start);
+    v.addEventListener('playing', () => start.remove(), { once: true });
+    syncUi();
+  });
 }
 // In/uit-punten per post en slide (alleen zolang de pagina open is).
 const loopMem = new Map();
@@ -1518,7 +1569,7 @@ const gifOpts = () => ({ fps: 15, w: 480, ...store.get('gif', {}) });
 const canTabCapture = () => !!navigator.mediaDevices?.getDisplayMedia && typeof CropTarget !== 'undefined';
 function gifRoute(it) {
   if (isMobile() || !it.video) return null;
-  if (it.frame || it.previewReel) return canTabCapture() ? 'tab' : null;
+  if (it.frame || it.publicReel) return canTabCapture() ? 'tab' : null;
   return 'file';
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -2662,7 +2713,11 @@ class FrameMedia extends EventTarget {
       this._cmd('play');
       // Autoplay met geluid geblokkeerd? Dan gedempt starten, zoals bij de gewone speler.
       // TikTok laadt na onPlayerReady nog een tijd; te vroeg dempen zette elke TikTok op stil.
-      setTimeout(() => { if (this._paused && !this.played && this.want && !this._muted) { this.muted = true; this._cmd('play'); this._fire('automuted'); } }, this.kind === 'tt' ? 6000 : 1500);
+      setTimeout(() => {
+        if (!this.frame || !this._paused || this.played || !this.want) return;
+        if (!this._muted) { this.muted = true; this._fire('automuted'); }
+        this._cmd('play');
+      }, this.kind === 'tt' ? 6000 : 1500);
     }
   }
   _msg(e) {
@@ -3302,6 +3357,7 @@ function fitEmbed(crop, f, p, a) {
 }
 
 function unmountEmbed(crop) {
+  $$('.m-shield', crop).forEach(sh => sh.remove());
   const f = crop.querySelector('iframe');
   if (!f) return;
   for (const [win, rec] of frames) if (rec.iframe === f) frames.delete(win);
@@ -3327,6 +3383,7 @@ function mountEmbed(crop, p, force = false) {
   if (p.src === 'tt') return crop.classList.contains('big') ? frameBlocked(crop, p) : undefined;
   if (!force && goneCache.has(p.code)) return markGone(crop, p);
   const f = document.createElement('iframe');
+  if (crop.classList.contains('big')) f.allow = 'autoplay; fullscreen; picture-in-picture';
   f.src = embedUrl(p);
   f.tabIndex = -1;
   f.title = who(p);
@@ -3336,9 +3393,13 @@ function mountEmbed(crop, p, force = false) {
   if (cached) fitEmbed(crop, f, p, cached);
   crop.append(f);
   if (crop.classList.contains('big') && isMobile()) {
-    const sh = document.createElement('div');
-    sh.className = 'm-shield';
-    crop.append(sh);
+    // Laat het midden vrij voor de afspeelknop van Instagram, veeg langs de randen.
+    for (const edge of ['left', 'right']) {
+      const sh = document.createElement('div');
+      sh.className = 'm-shield';
+      sh.style[edge] = '0';
+      crop.append(sh);
+    }
   }
   frames.set(f.contentWindow, rec);
   f.addEventListener('load', () => {
@@ -4027,7 +4088,6 @@ function bind() {
     $('#lockSettings').hidden = true;
     $('#gOwner').closest('section').hidden = true;
     $('#remember').checked = false;
-    $('.mark').textContent = 'inspo · 1.1';
     $('#lockIntro').after(Object.assign(document.createElement('p'), { className: 'dim small', textContent: 'Lokale preview · geen uploads naar GitHub' }));
   }
   if (!gh()) store.set('gh', { ...DEFAULT_GH });
