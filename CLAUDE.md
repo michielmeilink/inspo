@@ -158,6 +158,14 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - Na een wijziging aan de extensie moet Michiel in `chrome://extensions` op herladen klikken.
 - Dit is niet getest tegen een echte Instagram-sessie vanuit Claude. Michiel heeft bevestigd dat de sync werkt (26 nov 2026). De interne API van Instagram kan veranderen.
 
+## Afspelen per browser en delen met anderen (19 dec 2026)
+- **Autoplay weg, uitgezocht**: geen regressie in 1.1. Vergeleken met de versie van 17 dec (Chrome en WebKit, nagebootste extensie) start de eigen speler in beide. Zonder werkende extensie valt een Instagram-video terug op de embed, en die start nooit vanzelf. Kijk bij deze klacht dus eerst of de extensie aan staat. De app toont de reden (`crop.dataset.why`) alleen als ook de embed mislukt.
+- **Opera GX**: in een extra profiel (`_side_profiles`) zet Opera de extensie uit met "herkend als kwaadaardig". De bestanden waren gelijk aan `main` en het id stond niet op Opera's lokale blokkeerlijst, dus waarschijnlijk vals alarm. Een Opera-gebruiker meldt hetzelfde bij Ghostery. Niet omzeilen; gebruik het **standaardprofiel**. Daar werkt autoplay, bevestigd door Michiel.
+- **Andere browser of pc** (Chrome, Edge, Brave, Opera): repo als ZIP downloaden en uitpakken op een vaste plek, map `extension/` uitgepakt laden, inloggen op instagram.com, inspo herladen. Opslaan en syncen vraagt daar ook de GitHub-koppeling. Niet mogelijk op de telefoon en niet zo in Safari of Firefox; daar blijft Instagram de embed.
+- **Anderen** met het wachtwoord zien dezelfde bibliotheek: alle posts, thumbnails, collecties en tags. Zonder extensie (en eigen Instagram-login) starten Instagram-video's bij hen niet vanzelf. Zonder token blijven hun wijzigingen in hun eigen browser.
+  - Er is één wachtwoord, dat alles ontsleutelt; geen gastrol of deel per collectie. Intrekken kan maar half: de repo is publiek, dus oude versies van `data.enc` in de git-geschiedenis blijven met het oude wachtwoord leesbaar, en de thumbnailsleutel verandert niet mee.
+- **Open ideeën** (nog niet akkoord): melding "extensie niet gevonden in dit profiel" bij de embed; een aparte gastweergave met eigen wachtwoord.
+
 ## Design
 - Een donkere montagekamer: puur zwart (`#000`), tekst `#f2f1ec`, gedimd `#7b7a75`. Geen accentkleur; selectie is wit tegen gedimd grijs.
 - Eén lettertype, Archivo, waarbij de breedte-as (`wdth` 62–125) het verschil maakt. Het woordmerk `inspo` is `wdth 125` en `850`. Labels en interfacetekst in kleine letters.
