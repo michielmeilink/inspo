@@ -665,6 +665,14 @@ function refreshThumbs() {
   }
 }
 
+// Nieuwe posts uit een lopende sync op de wall. Een sync kan een half uur duren (carousel-slides), dus niet pas aan het eind.
+// Met de speler open verspringt de lijst niet: dan tekent closeScreen opnieuw. Gescrold: wachten tot de sync klaar is.
+function showSynced(final = false) {
+  if (!$('#screen').hidden) { state.viewEdited = true; return; }
+  if (!final && scrollY > 200) return;
+  const y = scrollY; render(); scrollTo(0, y);
+}
+
 /* ---------- GitHub: meerdere bestanden in één commit ---------- */
 let ghChain = Promise.resolve();
 function ghLocked(fn) { const run = ghChain.then(fn, fn); ghChain = run.catch(() => {}); return run; }
@@ -817,7 +825,7 @@ async function runSync(opts = {}) {
   // Collectie-id's uit de saved-feed (extensie ≥ 1.5.0, saved_collection_ids): direct koppelen, geen collectie-walk nodig.
   let sawIds = false;
   const unknownIds = new Map();   // id -> [posts]
-  let order = 0, added = 0, made = 0, failedInRow = 0, batch = [];
+  let order = 0, added = 0, made = 0, failedInRow = 0, batch = [], shown = 0;
   let check = null, ttNote = '';
   const skipped = [];
 
@@ -837,6 +845,7 @@ async function runSync(opts = {}) {
     });
     clearTimeout(saveTimer); saveTimer = null;
     refreshThumbs();
+    if (added > shown) { shown = added; showSynced(); }
     updateSyncUi();
   };
   const ensure = (m) => {
@@ -925,6 +934,7 @@ async function runSync(opts = {}) {
    if (doIg) try {
     await walk((maxId) => extCall('savedPage', { maxId }), null, 'opgeslagen');
     const newSaved = added;
+    if (added > shown) { shown = added; showSynced(); }
     // Lijst van collecties: grondig altijd vers (opent bij Instagram een klein venster); snel uit de vorige keer,
     // tenzij de saved-feed een onbekende collectie noemt.
     let collections = null;
@@ -1082,7 +1092,7 @@ async function runSync(opts = {}) {
     sync.running = false; sync.stop = false;
     updateSyncUi();
     if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
-    const y = scrollY; render(); scrollTo(0, y);
+    showSynced(true);
     runColorAnalysis().then(runEmbedding);
   }
 }
@@ -2924,7 +2934,7 @@ async function syncYouTube() {
     sync.running = false; sync.stop = false;
     updateSyncUi();
     if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
-    const y = scrollY; render(); scrollTo(0, y);
+    showSynced(true);
     runColorAnalysis().then(runEmbedding);
   }
 }

@@ -176,6 +176,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
+  - `wall` (nieuwe posts op de wall tijdens een lopende sync);
   - `data` (compressie, oud formaat, laden op het wachtwoordscherm; eigen nagemaakte `data.enc`);
   - `cache` (thumbnail- en data.enc-cache, TikTok-geluid);
   - `color` (kleuranalyse met nagemaakte beelden, sorteren op kleur);
