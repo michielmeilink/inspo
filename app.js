@@ -1071,7 +1071,7 @@ async function runSync(opts = {}) {
 }
 
 /* ---------- Eigen speler ----------
- * De extensie heeft voorrang. Voor openbare reels kan de webdienst een videolink leveren. */
+ * Met de extensie spelen we de video zelf af, met een tijdlijn. Zonder extensie: de Instagram-embed. */
 let stageToken = 0, player = null;
 const mediaCache = new Map();
 async function getMedia(code) {
@@ -1080,33 +1080,6 @@ async function getMedia(code) {
   const { media } = await extCall('media', { code });
   mediaCache.set(code, { media, at: Date.now() });
   return media;
-}
-// Alleen de geopende reel. Zonder geconfigureerde dienst blijft de embed beschikbaar.
-function publicReelOrEmbed(crop, p, token) {
-  const fallback = () => {
-    if (token !== stageToken) return;
-    crop.classList.remove('loading');
-    mountEmbed(crop, p, true);
-  };
-  if (!(p.type === 'reel' || p.mt === 2) || !/^[A-Za-z0-9_-]{1,32}$/.test(p.code)) return fallback();
-  const play = video => {
-    if (token !== stageToken) return;
-    mountPlayer(crop, p, { items: [{ video, dur: p.dur, publicReel: true }] }, 0);
-  };
-  if (preview && location.protocol === 'http:') return play('/__inspo/reel/' + p.code);
-  const api = $('meta[name="inspo-reels"]')?.content;
-  if (preview || !api?.startsWith('https://') || !AbortSignal.timeout) return fallback();
-  crop.classList.add('loading');
-  fetch(api, {
-    method: 'POST', body: p.code, credentials: 'omit', referrerPolicy: 'no-referrer',
-    redirect: 'error', signal: AbortSignal.timeout(8000),
-  }).then(async response => {
-    if (!response.ok) return fallback();
-    const url = new URL((await response.json()).video);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-        !/\.(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname)) return fallback();
-    play(url.href);
-  }).catch(fallback);
 }
 function setupStage(p) {
   const crop = $('#sCrop');
@@ -1136,7 +1109,13 @@ function setupStage(p) {
     mountPlayer(crop, p, { items: [{ frame: p.src, vid: p.vid, video: 'frame', w: p.w, h: p.h, dur: p.dur }] }, 0);
     return;
   }
-  if (!ext.ready) return publicReelOrEmbed(crop, p, token);
+  if (!ext.ready) {
+    if (preview && location.protocol === 'http:' && (p.type === 'reel' || p.mt === 2)) {
+      const video = '/__inspo/reel/' + encodeURIComponent(p.code);
+      mountPlayer(crop, p, { items: [{ video, dur: p.dur, previewReel: true }] }, 0);
+    } else mountEmbed(crop, p, true);
+    return;
+  }
   crop.classList.add('loading');
   getMedia(p.code).then((m) => {
     if (token !== stageToken) return;
@@ -1144,7 +1123,8 @@ function setupStage(p) {
     // Soms krijgt de extensie voor een reel alleen de cover terug.
     if (m.items.length <= 1 && !m.items[0]?.video && (p.type === 'reel' || p.mt === 2)) {
       mediaCache.delete(p.code);
-      return publicReelOrEmbed(crop, p, token);
+      crop.classList.remove('loading');
+      return mountEmbed(crop, p, true);
     }
     mountPlayer(crop, p, m, 0);
   }).catch((e) => {
@@ -1154,8 +1134,7 @@ function setupStage(p) {
     // Thumbnail laten staan; de embed probeert het nog. Lukt die ook niet, dan de echte reden in beeld
     // (eerst stond er "niet meer beschikbaar", ook als de post er gewoon nog was; 11 dec 2026).
     crop.dataset.why = whyNoVideo(e);
-    if (e.code === 'rate') mountEmbed(crop, p, true);
-    else publicReelOrEmbed(crop, p, token);
+    mountEmbed(crop, p, true);
     if (e.code === 'login' || e.code === 'rate') toast(e.message);
   });
 }
@@ -1354,7 +1333,6 @@ function mountPlayer(crop, p, m, idx) {
     if (it.frame) { frameBlocked(crop, p, v.errorCode); return; }
     $('#sKeys').hidden = true;
     mediaCache.delete(p.code);
-    if (!it.publicReel && n === 1) return publicReelOrEmbed(crop, p, stageToken);
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -1569,7 +1547,7 @@ const gifOpts = () => ({ fps: 15, w: 480, ...store.get('gif', {}) });
 const canTabCapture = () => !!navigator.mediaDevices?.getDisplayMedia && typeof CropTarget !== 'undefined';
 function gifRoute(it) {
   if (isMobile() || !it.video) return null;
-  if (it.frame || it.publicReel) return canTabCapture() ? 'tab' : null;
+  if (it.frame || it.previewReel) return canTabCapture() ? 'tab' : null;
   return 'file';
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

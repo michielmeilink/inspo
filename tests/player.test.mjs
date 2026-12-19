@@ -181,21 +181,16 @@ export async function run() {
       }
     });
 
-    await test('als de extensie alleen een cover geeft, probeert inspo de openbare videolink', async () => {
-      await page.route('https://reels.invalid/', route => route.fulfill({
-        json: { video: 'https://v.cdninstagram.com/movie' }, headers: { 'Access-Control-Allow-Origin': '*' },
-      }));
-      const bytes = await page.evaluate(async () => Array.from(new Uint8Array(await (await fetch(__wide)).arrayBuffer())));
-      await page.route('https://v.cdninstagram.com/movie', route => route.fulfill({ contentType: 'video/webm', body: Buffer.from(bytes) }));
+    await test('bij alleen een cover van de extensie blijft de Instagram-embed beschikbaar', async () => {
       await page.evaluate(() => {
-        $('meta[name="inspo-reels"]').content = 'https://reels.invalid/';
         window.__mock.media = async ({ code }) => ({ media: { ...S.ig(code), items: [{ image: 'cover.jpg' }] } });
         state.db.posts.COVER = { ...state.db.posts.LOOP, code: 'COVER' };
         render();
         openPost(state.list.findIndex(p => p.code === 'COVER'));
       });
-      await page.waitForFunction(() => player?.v?.currentTime > 0, null, { timeout: 5000 });
-      eq(await page.evaluate(() => [player.gif.it.publicReel, mediaCache.has('COVER')]), [true, false]);
+      await page.locator('#sCrop iframe').waitFor({ state: 'attached', timeout: 5000 });
+      eq(await page.evaluate(() => mediaCache.has('COVER')), false);
+      await page.evaluate(() => unmountEmbed($('#sCrop')));
     });
 
     await test('bij geweigerd geluid start de actieve video gedempt, na pauze blijft hij stil', async () => {
@@ -218,40 +213,27 @@ export async function run() {
       eq(result, [[false, true], true, true, true]);
     });
 
-    await test('mobiel zonder extensie speelt een openbare reel stil af en houdt de embed aantikbaar', async () => {
+    await test('mobiel zonder extensie houdt de Instagram-speler aantikbaar', async () => {
       const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-      const video = await page.evaluate(async () => Array.from(new Uint8Array(await (await fetch(__wide)).arrayBuffer())));
-      const origin = 'https://inspo.michielmeilink.com', calls = [];
+      const origin = 'https://inspo.michielmeilink.com';
       mobile.setDefaultTimeout(5000);
       try {
         await mobile.route('**/*', async route => {
           const req = route.request(), url = new URL(req.url());
           if (url.origin === origin && ['/index.html', '/style.css', '/app.js'].includes(url.pathname))
             return route.fulfill({ response: await mobile.request.get(base + url.pathname) });
-          if (url.hostname === 'reels.invalid') {
-            calls.push([req.method(), req.postData(), req.headers().referer || '']);
-            return route.fulfill({ headers: { 'Access-Control-Allow-Origin': origin },
-              json: { video: req.postData() === 'MOVIE' ? 'https://v.cdninstagram.com/movie' : 'https://other.invalid/bad' } });
-          }
-          if (url.hostname === 'v.cdninstagram.com') return route.fulfill({ contentType: 'video/webm', body: Buffer.from(video) });
           return route.fulfill({ status: 404, body: '' });
         });
         await mobile.goto(origin + '/index.html');
         await mobile.waitForSelector('#pw2:visible');
         await mobile.evaluate(async () => {
-          $('meta[name="inspo-reels"]').content = 'https://reels.invalid/';
           await unlock('testtest123', false);
           for (const code of ['MOVIE', 'NEXT']) state.db.posts[code] = {
             code, type: 'reel', collections: [], tags: [], savedAt: code === 'MOVIE' ? 2 : 1,
           };
           render();
         });
-        eq(calls, []);
         await mobile.locator('#wall .tile').first().tap();
-        await mobile.waitForFunction(() => player?.v?.currentTime > 0);
-        eq(await mobile.evaluate(() => [ext.ready, player.v.muted, player.v.playsInline, player.v.videoWidth]), [false, true, true, 160]);
-        eq(calls, [['POST', 'MOVIE', '']]);
-        await mobile.evaluate(() => openPost(1));
         await mobile.locator('#sCrop iframe').waitFor({ state: 'attached' });
         eq(await mobile.locator('#sCrop iframe').evaluate(f => {
           const b = f.parentElement.getBoundingClientRect();
