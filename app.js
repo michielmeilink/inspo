@@ -44,18 +44,27 @@ async function deriveKey(pw, salt, iter) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' },
     base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
+// Versleutelde data comprimeert niet meer, ook niet in git, en elke opslag is een volledige nieuwe versie in de repo.
+// Daarom eerst gzip, dan pas versleutelen: v 2 met z 'gzip' (19 dec 2026). v 1 = zonder compressie, blijft leesbaar.
+const pipeBytes = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 async function encryptDb(obj, pw) {
   const iter = 310000;
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(pw, salt, iter);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(obj)));
-  return JSON.stringify({ v: 1, kdf: 'PBKDF2-SHA256', iter, salt: b64(salt), iv: b64(iv), ct: b64(ct) });
+  const zip = typeof CompressionStream !== 'undefined';
+  let pt = te.encode(JSON.stringify(obj));
+  if (zip) pt = await pipeBytes(pt, new CompressionStream('gzip'));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
+  return JSON.stringify({ ...(zip ? { v: 2, z: 'gzip' } : { v: 1 }), kdf: 'PBKDF2-SHA256', iter, salt: b64(salt), iv: b64(iv), ct: b64(ct) });
 }
 async function decryptDb(text, pw) {
   const o = JSON.parse(text);
+  if (o.v > 2 || (o.z && o.z !== 'gzip')) throw Object.assign(new Error('De bibliotheek heeft een nieuwer formaat. Herlaad inspo.'), { code: 'format' });
+  if (o.z && typeof DecompressionStream === 'undefined') throw Object.assign(new Error('Deze browser is te oud voor de bibliotheek. Werk hem bij en herlaad inspo.'), { code: 'format' });
   const key = await deriveKey(pw, unb64(o.salt), o.iter || 310000);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct));
+  let pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct));
+  if (o.z) pt = await pipeBytes(pt, new DecompressionStream('gzip'));
   return JSON.parse(td.decode(pt));
 }
 
@@ -431,6 +440,7 @@ async function loadBlob() {
       const source = location.protocol === 'file:' ? 'https://raw.githubusercontent.com/michielmeilink/inspo/main/data.enc' : DATA_FILE;
       const r = await fetch(source, { cache: 'no-cache' });
       if (r.ok) blob = await r.text();
+      else if (r.status !== 404) throw new Error('status ' + r.status);   // 404 = echt nog geen bibliotheek
     }
   } catch (e) { err = e; }
   if (!blob) blob = store.get('cache', null);
@@ -438,7 +448,7 @@ async function loadBlob() {
   return err;
 }
 
-function showLock(msg = '') {
+function showLock(msg = '', failed = false) {
   document.body.classList.add('locked');
   $('#app').hidden = true;
   $('#lock').hidden = false;
@@ -447,8 +457,11 @@ function showLock(msg = '') {
     $('#pw').hidden = $('#lockBtn').hidden = $('.check').hidden = true;
     return;
   }
-  const isNew = !state.blob;
-  $('#lockIntro').textContent = isNew
+  // Laden mislukt en ook geen lokale kopie: geen leeg nieuw dashboard aanbieden.
+  const stuck = failed && !state.blob;
+  $('#lockBtn').disabled = stuck;
+  const isNew = !state.blob && !stuck;
+  $('#lockIntro').textContent = stuck ? 'Bibliotheek niet bereikbaar. Controleer je verbinding en herlaad de pagina.' : isNew
     ? 'Nog geen data gevonden. Kies een wachtwoord om je dashboard te versleutelen.'
     : 'Voer je wachtwoord in.';
   $('#pw2').hidden = !isNew;
@@ -464,7 +477,11 @@ async function unlock(pw, remember) {
   lockMsg('Bezig…');
   if (state.blob) {
     try { state.db = await decryptDb(state.blob, pw); }
-    catch { lockMsg('Verkeerd wachtwoord.', 'err'); store.del('pw'); return false; }
+    catch (e) {
+      // Een formaat dat deze versie niet kent zegt niets over het wachtwoord: dat blijft dan onthouden.
+      if (e.code === 'format') { lockMsg(e.message, 'err'); return false; }
+      lockMsg('Verkeerd wachtwoord.', 'err'); store.del('pw'); return false;
+    }
   } else {
     state.db = emptyDb();
   }
@@ -4049,7 +4066,7 @@ function bind() {
       } catch (e) { ghMsg('Bewaard, maar ophalen lukte niet: ' + e.message, 'err'); }
     } else {
       const err = await loadBlob();
-      showLock(err ? 'Kon de data niet ophalen: ' + err.message : '');
+      showLock(err ? 'Kon de data niet ophalen: ' + err.message : '', !!err);
     }
   });
   $('#dBackup').addEventListener('click', () => {
@@ -4087,8 +4104,11 @@ function bind() {
     $('#lockIntro').after(Object.assign(document.createElement('p'), { className: 'dim small', textContent: 'Lokale preview · geen uploads naar GitHub' }));
   }
   if (!gh()) store.set('gh', { ...DEFAULT_GH });
+  // Pas ontgrendelen als de bibliotheek binnen is: anders lijkt inspo een nieuw, leeg dashboard.
+  $('#lockBtn').disabled = true;
+  lockMsg('Bibliotheek laden…');
   const err = await loadBlob();
-  showLock(err ? 'Kon de data niet ophalen: ' + err.message + '. De lokale kopie wordt gebruikt als die er is.' : '');
+  showLock(err ? 'Kon de data niet ophalen: ' + err.message + (state.blob ? '. De lokale kopie wordt gebruikt.' : '.') : '', !!err);
   const pw = store.get('pw', null);
   if (pw && state.blob) await unlock(pw, true);
 })();

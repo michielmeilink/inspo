@@ -9,7 +9,7 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
 - Geen build-stap, geen framework: `index.html`, `app.js`, `style.css`. JSZip 3.10.1 komt van cdnjs, het lettertype Archivo van Google Fonts.
 
 ## Data en beveiliging
-- **`data.enc`**: de hele database, versleuteld met AES-256-GCM. De sleutel komt via PBKDF2-SHA256 (310k iteraties) uit Michiels wachtwoord. Formaat: `{v, kdf, iter, salt, iv, ct}`, base64.
+- **`data.enc`**: de hele database, versleuteld met AES-256-GCM. De sleutel komt via PBKDF2-SHA256 (310k iteraties) uit Michiels wachtwoord. Formaat: `{v, z, kdf, iter, salt, iv, ct}`, base64. Sinds 19 dec 2026 `v: 2, z: 'gzip'`: eerst gzip, dan versleutelen. `v: 1` (zonder compressie) blijft leesbaar. Reden: elke opslag is een volledige nieuwe versie in git; 330 oude versies namen 519 MB van de repo in (thumbnails 267 MB).
   - **Nooit ontsleutelen of overschrijven.** Het wachtwoord typt hij zelf; Claude kent het niet. De dashboard-pagina commit regelmatig nieuwe versies ("Update inspiratie …", "Sync: N thumbnails").
 - **`thumbs/<naam>.bin`**: JPEG-thumbnails (420 px breed), versleuteld met AES-GCM (12 bytes IV + ciphertext).
   - De sleutel is `db.tk` (32 willekeurige bytes in de database) via HKDF. Daardoor staan de thumbnails los van het wachtwoord, en hoeft er na een wachtwoordwissel niets opnieuw versleuteld te worden.
@@ -176,6 +176,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
+  - `data` (compressie, oud formaat, laden op het wachtwoordscherm; eigen nagemaakte `data.enc`);
   - `cache` (thumbnail- en data.enc-cache, TikTok-geluid);
   - `color` (kleuranalyse met nagemaakte beelden, sorteren op kleur);
   - `like` (meer zoals dit, zonder echt model);

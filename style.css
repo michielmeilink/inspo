@@ -635,3 +635,5 @@ body.locked .needs-unlock { display: none; }
   .list .pin { padding: 8px 0; }
   .bar-ctrl { flex-wrap: wrap; max-width: 100%; }
 }
+
+.solid:disabled { opacity: .4; cursor: default; }
