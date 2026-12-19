@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=1.1">
+  <link rel="stylesheet" href="style.css?v=1.1.1">
 </head>
 <body class="locked">
 
@@ -124,6 +124,7 @@
         <div id="sMeta" class="dim small"></div>
         <div id="sColls" class="small"></div>
       </div>
+      <p id="sWhy" class="small" role="status" hidden></p>
       <div id="sAudio" class="small"></div>
       <div id="sPal" class="pal"></div>
       <div id="sLike" class="small"></div>
@@ -202,7 +203,7 @@
         <h3>Instagram-sync</h3>
         <p id="xStatus" class="dim small"></p>
         <div id="cStatus" class="dim small"></div>
-        <p class="dim small">De extensie haalt in je eigen browser je opgeslagen posts, collecties en thumbnails op, en speelt video's hier af met een tijdlijn. Installeren: open <code>opera://extensions</code> in Opera GX of <code>chrome://extensions</code> in Chrome, zet Ontwikkelaarsmodus aan, kies Uitgepakte extensie laden en selecteer de map <code>extension</code> uit de repo.</p>
+        <p id="xHelp" class="dim small">De extensie haalt in je eigen browser je opgeslagen posts, collecties en thumbnails op, en speelt video's hier af met een tijdlijn. Installeren: open <code>opera://extensions</code> in Opera GX of <code>chrome://extensions</code> in Chrome, zet Ontwikkelaarsmodus aan, kies Uitgepakte extensie laden en selecteer de map <code>extension</code> uit de repo.</p>
         <div class="row">
           <button type="button" id="xSync" class="text">sync nu</button>
           <button type="button" id="xFull" class="text">alles opnieuw synchroniseren</button>
@@ -273,6 +274,6 @@
   <input id="file" type="file" multiple accept=".zip,.json,application/zip,application/json" hidden>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=1.1"></script>
+  <script src="app.js?v=1.1.1"></script>
 </body>
 </html>

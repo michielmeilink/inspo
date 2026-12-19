@@ -1084,7 +1084,7 @@ async function getMedia(code) {
 function setupStage(p) {
   const crop = $('#sCrop');
   destroyPlayer(); unmountEmbed(crop);
-  delete crop.dataset.why;
+  delete crop.dataset.why; embedNote(p, '');
   crop.dataset.code = p.code;
   crop.className = 'crop big';
   crop.style.setProperty('--r', p.w && p.h ? p.w / p.h : (p.type === 'p' ? 0.8 : 9 / 16));
@@ -1113,7 +1113,10 @@ function setupStage(p) {
     if (preview && location.protocol === 'http:' && (p.type === 'reel' || p.mt === 2)) {
       const video = '/__inspo/reel/' + encodeURIComponent(p.code);
       mountPlayer(crop, p, { items: [{ video, dur: p.dur, previewReel: true }] }, 0);
-    } else mountEmbed(crop, p, true);
+    } else {
+      mountEmbed(crop, p, true);
+      embedNote(p, 'de inspo-extensie is niet actief in deze browser of dit profiel', true);
+    }
     return;
   }
   crop.classList.add('loading');
@@ -1124,6 +1127,7 @@ function setupStage(p) {
     if (m.items.length <= 1 && !m.items[0]?.video && (p.type === 'reel' || p.mt === 2)) {
       mediaCache.delete(p.code);
       crop.classList.remove('loading');
+      embedNote(p, 'instagram gaf geen video terug');
       return mountEmbed(crop, p, true);
     }
     mountPlayer(crop, p, m, 0);
@@ -1134,6 +1138,7 @@ function setupStage(p) {
     // Thumbnail laten staan; de embed probeert het nog. Lukt die ook niet, dan de echte reden in beeld
     // (eerst stond er "niet meer beschikbaar", ook als de post er gewoon nog was; 11 dec 2026).
     crop.dataset.why = whyNoVideo(e);
+    embedNote(p, crop.dataset.why);
     mountEmbed(crop, p, true);
     if (e.code === 'login' || e.code === 'rate') toast(e.message);
   });
@@ -1333,6 +1338,7 @@ function mountPlayer(crop, p, m, idx) {
     if (it.frame) { frameBlocked(crop, p, v.errorCode); return; }
     $('#sKeys').hidden = true;
     mediaCache.delete(p.code);
+    embedNote(p, 'de video laden lukte niet');
     mountEmbed(crop, p, true);
     toast('De video laden lukte niet. Je ziet nu de Instagram-embed.');
   }, { once: true });
@@ -3341,6 +3347,17 @@ function unmountEmbed(crop) {
   for (const [win, rec] of frames) if (rec.iframe === f) frames.delete(win);
   f.remove();
 }
+// Een Instagram-embed start nooit vanzelf. Zeg bij een video waarom je de embed ziet in plaats van onze speler.
+// Alleen op desktop (style.css): op de telefoon bestaat de extensie niet.
+function embedNote(p, why, help = false) {
+  const el = $('#sWhy');
+  el.hidden = !why || !(p.type === 'reel' || p.type === 'tv' || p.mt === 2);
+  el.textContent = el.hidden ? '' : `Start niet vanzelf: ${why}.`;
+  if (el.hidden || !help) return;
+  const b = Object.assign(document.createElement('button'), { className: 'text', textContent: 'zo zet je hem aan' });
+  b.onclick = () => { openSettings(); $('#xHelp').scrollIntoView({ block: 'center' }); };
+  el.append(' ', b);
+}
 function whyNoVideo(e) {
   if (e.code === 'ext') return 'de extensie is bijgewerkt, herlaad deze pagina';
   if (e.code === 'timeout' || e.code === 'noext') return 'de extensie reageert niet, herlaad deze pagina';
@@ -3384,7 +3401,7 @@ function mountEmbed(crop, p, force = false) {
     setTimeout(() => {
       if (rec.measured || !f.isConnected) return;
       // Grote viewer: niet als weg onthouden (kan ook netwerk of de extensie zijn), maar de reden tonen.
-      if (crop.classList.contains('big')) { unmountEmbed(crop); frameBlocked(crop, p, crop.dataset.why || 'instagram laat deze post hier niet zien'); return; }
+      if (crop.classList.contains('big')) { unmountEmbed(crop); embedNote(p, ''); frameBlocked(crop, p, crop.dataset.why || 'instagram laat deze post hier niet zien'); return; }
       goneCache.add(p.code); persistFit(); markGone(crop, p);
     }, 7000);
   }, { once: true });
@@ -3589,6 +3606,7 @@ function closeScreen(rerender = true) {
   $('#screen').hidden = true;
   document.body.style.overflow = '';
   stageToken++; destroyPlayer();
+  embedNote(null, '');
   const crop = $('#sCrop'); unmountEmbed(crop); crop.innerHTML = ''; crop.dataset.code = '';
   state.openIdx = -1;
   // Alleen opnieuw tekenen als er iets is bewerkt; anders blijft het grid staan (geen flits, geen sprong).

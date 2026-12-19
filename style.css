@@ -407,6 +407,8 @@ body.locked .needs-unlock { display: none; }
 .vp-dots button { width: 6px; height: 6px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.4); cursor: pointer; }
 .vp-dots button.on { background: var(--ink); }
 .keys { line-height: 1.5; }
+#sWhy { margin: 0; line-height: 1.5; }
+#sWhy button { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- Voortgang ---------- */
 .progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 60; background: rgba(255,255,255,.08); overflow: hidden; }
@@ -587,7 +589,7 @@ body.locked .needs-unlock { display: none; }
   .screen-actions .text, .taglist button { padding: 6px 0; }
   .caption { max-height: none; }
   .m-shield { display: block; position: absolute; top: 0; bottom: 0; width: 18%; z-index: 2; }
-  #sKeys { display: none; }
+  #sKeys, #sWhy { display: none; }
   .screen .vp-ui { padding-bottom: 6px; }
 }
 .vp .poster { pointer-events: none; }
