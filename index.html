@@ -9,14 +9,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=1.1">
 </head>
 <body class="locked">
 
   <!-- Vergrendelscherm -->
   <section id="lock" class="lock">
     <form id="lockForm" class="lock-form" autocomplete="off">
-      <h1 class="mark">inspo</h1>
+      <h1 class="mark">inspo · 1.1</h1>
       <p id="lockIntro" class="dim">Voer je wachtwoord in.</p>
       <input id="pw" class="line" type="password" placeholder="wachtwoord" autocomplete="current-password" required>
       <input id="pw2" class="line" type="password" placeholder="herhaal wachtwoord" hidden>
@@ -46,6 +46,7 @@
         <button id="btnMenu" class="text" aria-expanded="false">menu</button>
       </div>
 
+      <div class="rail-scroll">
       <nav id="colls" class="list" aria-label="Collecties"></nav>
 
       <div class="tags-wrap">
@@ -55,13 +56,17 @@
 
       <div id="facets" class="facets"></div>
 
+      </div>
       <div class="rail-foot">
-        <span id="status" class="status"></span>
+        <div role="status"><span id="status" class="status"></span>
+          <button type="button" class="text" id="statusAction" hidden></button>
+        </div>
         <div id="syncMenu" class="sync-menu" hidden></div>
         <div class="rail-actions">
           <button id="btnSync" class="text" hidden aria-expanded="false" aria-controls="syncMenu">sync</button>
           <button id="btnImport" class="text">importeer</button>
           <button id="btnSettings" class="text">instellingen</button>
+          <button class="text" id="help" aria-label="Sneltoetsen" title="Sneltoetsen (?)">?</button>
         </div>
       </div>
     </aside>
@@ -80,7 +85,9 @@
             <option value="owner">op account</option>
             <option value="edited">laatst bewerkt</option>
             <option value="color">op kleur</option>
+            <option value="shuffle">shuffle</option>
           </select>
+          <button class="text" hidden id="reshuffle" aria-label="Opnieuw schudden" title="Opnieuw schudden">↻</button>
           <button id="mCols" class="text only-mobile" aria-label="Aantal kolommen">3 kol</button>
           <label class="zoom" title="Kolommen"><span class="sr">Kolommen</span><input id="cols" type="range" min="3" max="10" step="1"></label>
         </div>
@@ -144,6 +151,29 @@
     <button id="sNext" class="nav next" aria-label="Volgende">›</button>
   </div>
 
+  <dialog id="shortcuts" aria-labelledby="helpTitle">
+    <form method="dialog" class="settings">
+      <div class="settings-head"><h2 id="helpTitle">sneltoetsen</h2><button class="text">sluit <kbd>esc</kbd></button></div>
+      <dl>
+        <dt>/</dt><dd>zoeken</dd>
+        <dt>esc</dt><dd>zoekveld wissen of speler sluiten</dd>
+        <dt>← →</dt><dd>vorige of volgende post</dd>
+        <dt>↑ ↓ · 1–9</dt><dd>door een carrousel bladeren</dd>
+        <dt>j k l</dt><dd>achteruit, pauze of afspelen, vooruit</dd>
+        <dt>3 / 4 · 1 / 2</dt><dd>één of tien frames terug of vooruit</dd>
+        <dt>i o</dt><dd>in- en uitpunt zetten</dd>
+        <dt>shift + i / o</dt><dd>naar in- of uitpunt springen</dd>
+        <dt>p · x</dt><dd>lus aan of uit · punten wissen</dd>
+        <dt>− / =</dt><dd>langzamer of sneller</dd>
+        <dt>m</dt><dd>geluid aan of uit</dd>
+        <dt>g</dt><dd>gif van selectie maken</dd>
+        <dt>s</dt><dd>meer zoals dit</dd>
+        <dt>?</dt><dd>dit overzicht openen of sluiten</dd>
+      </dl>
+      <small class="dim">De beschikbare toetsen hangen af van de bron en de speler.</small>
+    </form>
+  </dialog>
+
   <!-- Instellingen -->
   <dialog id="settings">
     <form method="dialog" class="settings">
@@ -172,7 +202,7 @@
         <h3>Instagram-sync</h3>
         <p id="xStatus" class="dim small"></p>
         <div id="cStatus" class="dim small"></div>
-        <p class="dim small">De extensie haalt in je eigen browser je opgeslagen posts, collecties en thumbnails op, en speelt video's hier af met een tijdlijn. Installeren: open <code>chrome://extensions</code>, zet Ontwikkelaarsmodus aan, kies Uitgepakte extensie laden en selecteer de map <code>extension</code> uit de repo.</p>
+        <p class="dim small">De extensie haalt in je eigen browser je opgeslagen posts, collecties en thumbnails op, en speelt video's hier af met een tijdlijn. Installeren: open <code>opera://extensions</code> in Opera GX of <code>chrome://extensions</code> in Chrome, zet Ontwikkelaarsmodus aan, kies Uitgepakte extensie laden en selecteer de map <code>extension</code> uit de repo.</p>
         <div class="row">
           <button type="button" id="xSync" class="text">sync nu</button>
           <button type="button" id="xFull" class="text">alles opnieuw synchroniseren</button>
@@ -243,6 +273,6 @@
   <input id="file" type="file" multiple accept=".zip,.json,application/zip,application/json" hidden>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=1.1"></script>
 </body>
 </html>
