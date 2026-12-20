@@ -18,7 +18,7 @@ Live op **https://inspo.michielmeilink.com**. Repo `michielmeilink/inspo` (publi
   - Lokale cache (8 dec 2026): de versleutelde bytes gaan in de Cache API (`insp-thumbs-v1`, sleutel `/__insp-thumbs/<naam>.bin`). Ook de thumbnails die de sync maakt. Een herlaad haalt alleen nieuwe thumbnails op. Lukt ontsleutelen van een cache-item niet, dan wordt het weggegooid en opnieuw opgehaald.
 - **Opslaan**: GitHub Contents API (`PUT data.enc`) met een fine-grained token in `localStorage` (`insp.gh`). Het token heeft alleen Contents read & write op `inspo`.
   - Bij een conflict (409/422) wordt eerst samengevoegd met `mergeInto()` en daarna opnieuw geprobeerd.
-  - De sync commit thumbnails en `data.enc` samen in één commit via de Git Data API (`ghCommitFiles`, batches van 40).
+  - De sync commit thumbnails en `data.enc` samen in één commit (`ghCommitFiles`, batches van ±40; zie Opslaan tijdens een sync).
   - Alle schrijfacties naar GitHub lopen via `ghLocked()`, zodat ze nooit tegelijk lopen.
 - `localStorage`-sleutels krijgen het voorvoegsel `insp.`: `gh`, `pw` (onthouden wachtwoord), `cache` (versleutelde blob), `cacheSha` (blob-sha van `cache`; `ghGet` slaat de download van 2+ MB over als die gelijk is aan de sha op GitHub; alleen gezet via `setCache` en alleen als bewaren lukte), `ar` (beeldverhoudingen van embeds), `gone`, `view`, `sort`, `mode`, `cols`, `muted`, `ak` (Anthropic-sleutel voor AI-labels), `clip` (beeldmodel aan in deze browser).
 - Alles in `localStorage` is per browser én per origin: localhost:8765 en de live site hebben elk een eigen token en cache. De database en thumbnails zelf staan in de repo en zijn op elk apparaat gelijk, inclusief `syncedAt`. Syncen kan alleen in een desktopbrowser met de extensie; op mobiel alleen kijken (en met token tags/notities opslaan).
@@ -33,6 +33,8 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
          src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */,
          slides /* [{t: naam in thumbs/, w, h, v?: video}] carousel-slides */, photo /* TikTok-fotopost */, ttk /* soort (video/foto) bekend */ }
 ```
+**Opslaan tijdens een sync (20 dec 2026):** `ghCommitFiles(files, message, makeDb)` zet ±40 beelden én `data.enc` in één GraphQL-verzoek (`createCommitOnBranch`) met `expectedHeadOid`. `makeDb(head)` leest en mengt de database van precies die commit; is de branch verder, dan opnieuw. Zo overschrijft een sync nooit een opslag van een ander apparaat. Weigert GitHub het verzoek, dan valt de sessie terug op losse blobs (`ghOneCall`). GitHub staat ±500 schrijfverzoeken per uur toe; bij een limiet stopt de sync. Een gewone `save()` laat beelden weg die nog niet op GitHub staan (`pendingImgs`, `withoutPending`) en versleutelt opnieuw als er intussen gesynct is. `state.sha` schuift pas op na geslaagd lezen en mengen: lees de database van GitHub altijd via `pullRemote`. Beelden worden per vier opgehaald (`makeThumb` verzamelt, `drain` haalt op en slaat op); `politePause` tussen pagina's van Instagram en TikTok blijft.
+
 **Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
 - `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
 - `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
@@ -181,6 +183,8 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
+  - trage suites (`sync`, `background`) tegelijk in delen: `DEEL=1/4 node tests/run.mjs sync` t/m `4/4`;
+  - `save` (sync opslaan: één verzoek, tweede apparaat, oude route, mislukte opslag; nagebootste repo);
   - `order` (opslagvolgorde: `igSeq`, `feedDates`, `sr`, samenvoegen, afgebroken feed);
   - `wall` (nieuwe posts op de wall tijdens een lopende sync);
   - `data` (compressie, oud formaat, laden op het wachtwoordscherm; eigen nagemaakte `data.enc`);

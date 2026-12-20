@@ -48,12 +48,13 @@ async function deriveKey(pw, salt, iter) {
 // Daarom eerst gzip, dan pas versleutelen: v 2 met z 'gzip' (19 dec 2026). v 1 = zonder compressie, blijft leesbaar.
 const pipeBytes = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 async function encryptDb(obj, pw) {
+  const json = JSON.stringify(obj);   // meteen: tijdens het wachten hieronder kan een sync de database al wijzigen
   const iter = 310000;
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(pw, salt, iter);
   const zip = typeof CompressionStream !== 'undefined';
-  let pt = te.encode(JSON.stringify(obj));
+  let pt = te.encode(json);
   if (zip) pt = await pipeBytes(pt, new CompressionStream('gzip'));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
   return JSON.stringify({ ...(zip ? { v: 2, z: 'gzip' } : { v: 1 }), kdf: 'PBKDF2-SHA256', iter, salt: b64(salt), iv: b64(iv), ct: b64(ct) });
@@ -75,23 +76,39 @@ function ghUrl(c, path = DATA_FILE) { return `https://api.github.com/repos/${enc
 function ghHeaders(c, accept = 'application/vnd.github+json') {
   return { Authorization: `Bearer ${c.token}`, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
 }
-async function ghGet() {
-  const c = gh();
-  const r = await fetch(`${ghUrl(c)}?ref=${encodeURIComponent(c.branch || 'main')}&t=${Date.now()}`, { headers: ghHeaders(c), cache: 'no-store' });
-  if (r.status === 404) { state.sha = null; return null; }
-  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+// Geeft { text, sha } of null. Zet state.sha bewust niet: dat mag pas als de inhoud echt gelezen en samengevoegd is (pullRemote).
+async function ghGet(ref) {   // ref = een vaste commit; anders de branch
+  const c = gh(), vast = !!ref;
+  ref = encodeURIComponent(ref || c.branch || 'main');
+  const r = await fetch(`${ghUrl(c)}?ref=${ref}&t=${Date.now()}`, { headers: ghHeaders(c), cache: 'no-store' });
+  if (r.status === 404) {
+    // Bij een vaste versie navragen of het bestand er echt niet in zit; anders zouden we het straks overschrijven.
+    if (vast) {
+      const t = await ghJson(`https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/git/trees/${ref}`);
+      if (t.truncated || (t.tree || []).some(f => f.path === DATA_FILE)) throw new Error('GitHub kon de database nu niet teruggeven');
+    }
+    return null;
+  }
+  if (!r.ok) throw await ghError(r);
   const j = await r.json();
-  state.sha = j.sha;
-  if (j.content) return td.decode(unb64(j.content));
-  // Ongewijzigd sinds de vorige keer (zelfde blob-sha)? Dan de lokale kopie, zonder de hele database opnieuw te downloaden.
+  if (j.content) return { text: td.decode(unb64(j.content)), sha: j.sha };
+  // Ongewijzigd sinds de vorige keer? Dan de lokale kopie, zonder de hele database opnieuw te downloaden. Wel narekenen:
+  // een ander tabblad kan die kopie intussen vervangen hebben.
   const cached = store.get('cacheSha', null) === j.sha ? store.get('cache', null) : null;
-  if (cached) return cached;
+  if (cached && await gitSha(te.encode(cached)) === j.sha) return { text: cached, sha: j.sha };
   // Bestanden > 1 MB: inhoud apart ophalen
-  const raw = await fetch(`${ghUrl(c)}?ref=${encodeURIComponent(c.branch || 'main')}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json'), cache: 'no-store' });
-  if (!raw.ok) throw new Error(`GitHub ${raw.status}`);
-  const text = await raw.text();
-  setCache(text, j.sha);
-  return text;
+  const raw = await fetch(`${ghUrl(c)}?ref=${ref}`, { headers: ghHeaders(c, 'application/vnd.github.raw+json'), cache: 'no-store' });
+  if (!raw.ok) throw await ghError(raw);
+  const bytes = new Uint8Array(await raw.arrayBuffer()), text = td.decode(bytes), sha = await gitSha(bytes);
+  if (vast && sha !== j.sha) throw new Error('GitHub gaf een andere versie van de database terug');
+  setCache(text, sha);
+  return { text, sha };
+}
+const LIMIT_MSG = 'limiet van GitHub bereikt, probeer het over een uur opnieuw', isLimit = (s) => /rate.?limit|abuse/i.test(s);
+async function ghError(r) {
+  const msg = await r.json().then(j => [j.message, ...(j.errors || []).map(e => `${e.type || ''} ${e.message || ''}`)].join(' '), () => '');
+  const limit = r.status === 429 || (r.status === 403 && (isLimit(msg) || r.headers.get('x-ratelimit-remaining') === '0' || r.headers.has('retry-after')));
+  return Object.assign(new Error(limit ? LIMIT_MSG : `GitHub ${r.status}`), { status: r.status, limit });
 }
 // Lokale kopie van data.enc, met de blob-sha waar hij bij hoort (null = onbekend, dus niet hergebruiken).
 // localStorage zit bij ruim 2 MB tekst tegen zijn grens; mislukt het bewaren stil, dan mag de sha niet blijven staan.
@@ -479,6 +496,28 @@ function setStatus(text, cls = '') {
 function markDirty() { invalidateHay(); setStatus('niet opgeslagen', 'warn'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 1200); }
 window.addEventListener('beforeunload', (e) => { if (saveTimer || state.saving || sync.running) { e.preventDefault(); e.returnValue = ''; } });
 
+// Beelden die zijn opgehaald maar nog niet op GitHub staan. Een gewone opslag noemt ze nog niet, alleen de commit waar ze in zitten.
+const pendingImgs = new Set();
+function withoutPending(db) {
+  if (!pendingImgs.size) return db;
+  const posts = { ...db.posts };
+  for (const [c, p] of Object.entries(posts)) {
+    if (!pendingImgs.has(p.thumb) && !(p.slides && p.slides.some(s => pendingImgs.has(s.t)))) continue;
+    const q = posts[c] = { ...p };
+    if (pendingImgs.has(q.thumb)) q.thumb = '';
+    if (q.slides && q.slides.some(s => pendingImgs.has(s.t))) delete q.slides;
+  }
+  return { ...db, posts };
+}
+// Database van GitHub erbij mengen. state.sha (wat we mogen vervangen) schuift pas op als lezen en mengen echt gelukt zijn.
+async function pullRemote(ref) {
+  const remote = await ghGet(ref);
+  if (!remote) { state.sha = null; return; }
+  const r = await decryptDb(remote.text, state.password);
+  for (const p of Object.values(r.posts || {})) { pendingImgs.delete(p.thumb); for (const s of p.slides || []) pendingImgs.delete(s.t); }   // staat er al, via een ander apparaat
+  mergeInto(state.db, r);
+  state.sha = remote.sha;
+}
 async function save() {
   saveTimer = null;
   if (state.saving) { state.again = true; return; }
@@ -486,17 +525,19 @@ async function save() {
   setStatus('opslaan…');
   try {
     state.db.updatedAt = Date.now();
-    let blob = await encryptDb(state.db, state.password);
+    const sha = state.sha;
+    let blob = await encryptDb(withoutPending(state.db), state.password);
     const cached = setCache(blob, null);
     if (ghOk()) {
       await ghLocked(async () => {
+        // Heeft een sync intussen opgeslagen en samengevoegd? Dan is deze versie verouderd.
+        if (state.sha !== sha) blob = await encryptDb(withoutPending(state.db), state.password);
         try { await ghPut(blob); setCache(blob, state.sha); }
         catch (e) {
           if (!e.conflict) throw e;
           // Remote is intussen gewijzigd (ander apparaat of sync): samenvoegen en opnieuw proberen
-          const remote = await ghGet();
-          if (remote) mergeInto(state.db, await decryptDb(remote, state.password));
-          blob = await encryptDb(state.db, state.password);
+          await pullRemote();
+          blob = await encryptDb(withoutPending(state.db), state.password);
           setCache(blob, null);
           await ghPut(blob);
           setCache(blob, state.sha);
@@ -521,7 +562,7 @@ async function loadBlob() {
   try {
     if (preview) blob = store.get('cache', null);
     if (blob) { state.blob = blob; return null; }
-    if (ghOk()) blob = await ghGet();
+    if (ghOk()) { const r = await ghGet(); state.sha = r ? r.sha : null; blob = r && r.text; }
     else {
       const source = location.protocol === 'file:' ? 'https://raw.githubusercontent.com/michielmeilink/inspo/main/data.enc' : DATA_FILE;
       const r = await fetch(source, { cache: 'no-cache' });
@@ -765,32 +806,62 @@ function ghLocked(fn) { const run = ghChain.then(fn, fn); ghChain = run.catch(()
 async function ghJson(url, opts = {}) {
   const c = gh();
   const r = await fetch(url, { ...opts, headers: { ...ghHeaders(c), 'Content-Type': 'application/json' }, cache: 'no-store' });
-  if (!r.ok) { const e = new Error(`GitHub ${r.status}`); e.status = r.status; throw e; }
+  if (!r.ok) throw await ghError(r);
   return r.json();
 }
-async function ghCommitFiles(files, message) {
+async function gitSha(bytes) {   // zo berekent git het kenmerk van een bestand; nodig voor de volgende gewone opslag
+  const head = te.encode(`blob ${bytes.length}\0`), all = new Uint8Array(head.length + bytes.length);
+  all.set(head); all.set(bytes, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+/* Alles in één verzoek (createCommitOnBranch, 20 dec 2026). Vroeger was elk beeld een eigen verzoek: traag, en boven de
+ * ±500 schrijfverzoeken per uur die GitHub toestaat. makeDb(head) levert data.enc op basis van precies die versie. Is de
+ * branch intussen verder (ander apparaat), dan weigert GitHub en beginnen we opnieuw met samenvoegen: nooit overschrijven. */
+let ghOneCall = true;   // false zodra dit token of GitHub het verzoek niet aanneemt; dan de oude route, bestand voor bestand
+async function ghCommitFiles(files, message, makeDb) {
   if (preview) throw new Error('Lokale preview, upload uitgeschakeld.');
   const c = gh();
-  const base = `https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/git`;
-  const branch = c.branch || 'main';
-  const tree = [];
-  for (const f of files) {
-    const blob = await ghJson(`${base}/blobs`, { method: 'POST', body: JSON.stringify({ content: f.b64, encoding: 'base64' }) });
-    f.sha = blob.sha;
-    tree.push({ path: f.path, mode: '100644', type: 'blob', sha: blob.sha });
-  }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const ref = await ghJson(`${base}/ref/heads/${branch}`);
-    const head = await ghJson(`${base}/commits/${ref.object.sha}`);
-    const t = await ghJson(`${base}/trees`, { method: 'POST', body: JSON.stringify({ base_tree: head.tree.sha, tree }) });
-    const cm = await ghJson(`${base}/commits`, { method: 'POST', body: JSON.stringify({ message, tree: t.sha, parents: [ref.object.sha] }) });
+  const api = 'https://api.github.com';
+  const base = `${api}/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/git`;
+  const branch = c.branch || 'main', branchUrl = branch.split('/').map(encodeURIComponent).join('/');
+  const headNow = async () => (await ghJson(`${base}/ref/heads/${branchUrl}`)).object.sha;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) await pause(400 * attempt);
+    const head = await headNow();
+    const all = makeDb ? [...files, await makeDb(head)] : files;
+    if (ghOneCall) {
+      try {
+        const r = await ghJson(`${api}/graphql`, { method: 'POST', body: JSON.stringify({
+          query: 'mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }',
+          variables: { input: { branch: { repositoryNameWithOwner: `${c.owner}/${c.repo}`, branchName: branch }, message: { headline: message },
+            expectedHeadOid: head, fileChanges: { additions: all.map(f => ({ path: f.path, contents: f.b64 })) } } } }) });
+        const made = r.data && r.data.createCommitOnBranch;
+        if (made && made.commit && made.commit.oid) return all;   // alleen een echte commit telt
+        const why = (r.errors || []).map(e => `${e.type || ''} ${e.message || ''}`).join(' '), limit = isLimit(why);
+        throw Object.assign(new Error(limit ? LIMIT_MSG : why.trim() || 'GitHub gaf geen antwoord'), { refused: true, stale: /STALE_DATA|expected branch/i.test(why), limit });
+      } catch (e) {
+        if (e.limit) throw e;
+        if (e.stale || await headNow() !== head) continue;
+        if (e.refused || [400, 401, 403, 404, 422].includes(e.status)) ghOneCall = false;
+      }
+    }
+    const tree = [];
+    for (const f of all) {
+      if (!f.sha) f.sha = (await ghJson(`${base}/blobs`, { method: 'POST', body: JSON.stringify({ content: f.b64, encoding: 'base64' }) })).sha;
+      tree.push({ path: f.path, mode: '100644', type: 'blob', sha: f.sha });
+    }
+    const from = await ghJson(`${base}/commits/${head}`);
+    const t = await ghJson(`${base}/trees`, { method: 'POST', body: JSON.stringify({ base_tree: from.tree.sha, tree }) });
+    const cm = await ghJson(`${base}/commits`, { method: 'POST', body: JSON.stringify({ message, tree: t.sha, parents: [head] }) });
     try {
-      await ghJson(`${base}/refs/heads/${branch}`, { method: 'PATCH', body: JSON.stringify({ sha: cm.sha }) });
-      return;
+      await ghJson(`${base}/refs/heads/${branchUrl}`, { method: 'PATCH', body: JSON.stringify({ sha: cm.sha }) });
+      return all;
     } catch (e) {
-      if (e.status !== 422 || attempt === 2) throw e;
+      // 409/422: is de branch verder, dan opnieuw met de nieuwste database. Anders is het een echte fout.
+      if (![409, 422].includes(e.status) || await headNow() === head) throw e;
     }
   }
+  throw new Error('GitHub blijft veranderen tijdens het opslaan');
 }
 
 /* ---------- Sync met Instagram ---------- */
@@ -915,21 +986,28 @@ async function runSync(opts = {}) {
   let check = null, ttNote = '';
   const skipped = [];
 
+  const imgName = (f) => f.path.slice(7, -4);
   const flush = async () => {
     if (!batch.length) return;
     const files = batch; batch = [];
+    let dirty = false;
     progress(-1, `${files.length} thumbnails opslaan…`);
-    await ghLocked(async () => {
-      const remote = await ghGet();
-      if (remote) mergeInto(state.db, await decryptDb(remote, state.password));
-      state.db.updatedAt = Date.now();
-      const blob = await encryptDb(state.db, state.password);
-      const all = [...files, { path: DATA_FILE, b64: b64(te.encode(blob)) }];
-      await ghCommitFiles(all, `Sync: ${files.length} thumbnails`);
-      state.sha = all[all.length - 1].sha;
-      setCache(blob, state.sha);
-    });
-    clearTimeout(saveTimer); saveTimer = null;
+    try {
+      await ghLocked(async () => {
+        let blob;
+        await ghCommitFiles(files, `Sync: ${files.length} thumbnails`, async (head) => {
+          await pullRemote(head);
+          state.db.updatedAt = Date.now();
+          // Alles tot nu toe gaat mee. Een bewerking hierna zet zelf weer een opslag klaar; die blijft staan.
+          if (saveTimer) { dirty = true; clearTimeout(saveTimer); saveTimer = null; }
+          blob = await encryptDb(state.db, state.password);
+          return { path: DATA_FILE, b64: b64(te.encode(blob)) };
+        });
+        state.sha = await gitSha(te.encode(blob));
+        files.forEach(f => pendingImgs.delete(imgName(f)));
+        setCache(blob, state.sha);
+      });
+    } catch (e) { batch = [...files, ...batch]; e.upload = true; if (dirty && !saveTimer) markDirty(); throw e; }   // niet kwijt: de volgende poging neemt ze mee
     refreshThumbs();
     if (added > shown) { shown = added; showSynced(); }
     updateSyncUi();
@@ -952,33 +1030,51 @@ async function runSync(opts = {}) {
       const enc = await encThumb(jpg);
       thumbCachePut(name, enc);
       batch.push({ path: `thumbs/${name}.bin`, b64: b64(enc) });
+      pendingImgs.add(name);
       made++; failedInRow = 0;
     } catch (e) {
       // Eén mislukte download slaan we over; blijft het misgaan, dan stoppen we met een duidelijke fout.
       if (++failedInRow >= 6) throw Object.assign(new Error(`thumbnails downloaden lukt niet (${e.message})`), { code: e.code || 'thumb' });
       return false;
     }
-    if (batch.length >= 40) await flush();
     return true;
   };
+  // Beelden in groepjes van vier ophalen; pas daarna opslaan, zodat de database nooit een beeld noemt dat nog niet mee was.
+  const PAR = 4, waiting = new Map();
+  const drain = async () => {
+    if (!waiting.size) return;
+    const jobs = [...waiting.values()]; waiting.clear();
+    const done = await Promise.allSettled(jobs.map(async ({ p, url }) => {
+      const name = await thumbName(p.code);
+      if (await makeImage(name, url, 420)) p.thumb = name;
+    }));
+    const bad = done.find(d => d.status === 'rejected'); if (bad) throw bad.reason;
+    if (batch.length >= 40) await flush();
+    await pause(60);
+  };
   const makeThumb = async (p, url) => {
-    const name = await thumbName(p.code);
-    if (await makeImage(name, url, 420)) p.thumb = name;
+    waiting.set(p.code, { p, url });
+    if (waiting.size >= PAR) await drain();
   };
   // Carousel: elke slide als eigen afbeelding (720 px, scherp genoeg voor een telefoonscherm). Pas als alle slides
   // gelukt zijn, krijgt de post p.slides; anders probeert de volgende sync het opnieuw (zelfde bestandsnamen).
   const makeSlides = async (p, list) => {
     const slides = [];
-    for (let k = 0; k < list.length; k++) {
+    for (let i = 0; i < list.length; i += PAR) {
       if (sync.stop) return false;
-      const name = await thumbName(p.code + '#' + k);
-      if (!(await makeImage(name, list[k].url, SLIDE_W))) return false;
-      slides.push({ t: name, w: list[k].w || 0, h: list[k].h || 0, ...(list[k].video ? { v: 1 } : {}) });
+      const part = await Promise.allSettled(list.slice(i, i + PAR).map(async (s, j) => {
+        const name = await thumbName(p.code + '#' + (i + j));
+        return await makeImage(name, s.url, SLIDE_W) && { t: name, w: s.w || 0, h: s.h || 0, ...(s.video ? { v: 1 } : {}) };
+      }));
+      const bad = part.find(d => d.status === 'rejected'); if (bad) throw bad.reason;
+      if (part.some(d => !d.value)) { if (batch.length >= 40) await flush(); return false; }
+      slides.push(...part.map(d => d.value));
       await pause(60);
     }
-    if (slides.length < 2) return false;
-    p.slides = slides; p.n = slides.length;
-    return true;
+    const good = slides.length >= 2;
+    if (good) { p.slides = slides; p.n = slides.length; }
+    if (batch.length >= 40) await flush();
+    return good;
   };
   // Eén pagina verwerken: posts bijwerken en meteen thumbnails maken. Geeft terug hoeveel er te doen was.
   // ctx.near loopt door over de pagina's van één collectie.
@@ -999,8 +1095,9 @@ async function runSync(opts = {}) {
         }
       }
       applyMeta(p, m);
-      if (!p.thumb && !p.hidden && m.thumb) { work++; await makeThumb(p, m.thumb); await pause(60); }
+      if (!p.thumb && !p.hidden && m.thumb) { work++; await makeThumb(p, m.thumb); }
     }
+    await drain();
     return work;
   };
   // done(): mag een incrementele sync vroeg stoppen? Voor collecties pas als het aantal posts klopt,
@@ -1053,7 +1150,7 @@ async function runSync(opts = {}) {
       } else if (!moved && before.full) db.igSeq = { ...cur, full: true };
     }
     const newSaved = added;
-    if (added > shown) { shown = added; showSynced(); }
+    shown = added; showSynced();   // de volgorde is nu bekend
     // Lijst van collecties: grondig altijd vers (opent bij Instagram een klein venster); snel uit de vorige keer,
     // tenzij de saved-feed een onbekende collectie noemt.
     let collections = null;
@@ -1150,6 +1247,7 @@ async function runSync(opts = {}) {
         throw e;
       }
     }
+    await drain();
     // Carousels: alle slides bewaren, zodat bladeren ook op mobiel en zonder extensie werkt. Hooguit 40 per sync.
     // Alleen Instagram: TikTok-fotoposts hebben hun eigen stap (gaf "Ongeldige post-code: tt:…", 11 dec 2026).
     const carousels = sync.stop ? [] : Object.values(db.posts).filter(p => !p.src && needsSlides(p)).slice(0, deep ? 40 : 20);
@@ -1171,6 +1269,7 @@ async function runSync(opts = {}) {
    } catch (e) {
     // 'gone' hoort bij één losse post (die vangen de collecties en de losse posts zelf af). Komt hij hier, dan gaf
     // Instagram de saved-feed of de collectielijst niet terug: in de praktijk niet (goed) ingelogd in deze browser.
+    if (e.limit || e.upload) throw e;   // GitHub neemt niets aan: ook niet aan TikTok beginnen
     igError = e.code === 'gone'
       ? Object.assign(new Error('Instagram gaf je opgeslagen posts of collecties niet terug. Herlaad de inspo-extensie (versie 1.5.0) en controleer of je in deze browser bent ingelogd op instagram.com.'), { code: 'login' })
       : e;
@@ -1178,14 +1277,16 @@ async function runSync(opts = {}) {
     // TikTok: na Instagram, met dezelfde thumbnail-batches. Een TikTok-fout laat het Instagram-werk staan.
     if (!sync.stop && ttSupported() && doTt && (ttDue || opts.only === 'tt')) {
       try {
-        const r = await syncTikTok({ makeThumb, makeSlides, check, incremental: ttIncremental, deep });
+        const r = await syncTikTok({ makeThumb, makeSlides, drain, check, incremental: ttIncremental, deep });
         added += r.added;
       } catch (e) {
+        if (e.limit || e.upload) throw e;
         ttNote = 'tiktok: ' + e.message;
       } finally {
         extCall('ttClose', {}, 15000).catch(() => {});
       }
     }
+    await drain().catch((e) => { if (e.limit) throw e; });   // restje van een onderbroken stap; lukt het niet, dan de volgende sync
     await flush();
     if (igError) {
       // Instagram niet als klaar markeren: syncStartedAt blijft staan, zodat de volgende sync hervat.
@@ -1203,7 +1304,13 @@ async function runSync(opts = {}) {
       skipped.length || ttNote || sync.ttPhotoNote || sync.ttCollNote ? 9000 : 3800);
   } catch (e) {
     sync.lastError = e.message;
-    try { await flush(); } catch (e2) { sync.lastError += ` (opslaan mislukte ook: ${e2.message})`; }
+    try { if (e.limit) throw e; await flush(); } catch (e2) {
+      if (e2.message !== e.message) sync.lastError += ` (opslaan mislukte ook: ${e2.message})`;
+      // Deze beelden staan niet op GitHub: niet als bewaard noemen, dan haalt de volgende sync ze opnieuw op.
+      const clean = withoutPending(db).posts;
+      for (const [c, p] of Object.entries(db.posts)) { p.thumb = clean[c].thumb; if (!clean[c].slides) delete p.slides; }
+      pendingImgs.clear();
+    }
     markDirty();
     toast('Sync gestopt: ' + sync.lastError, 9000);
   } finally {
@@ -3170,7 +3277,7 @@ function verGte(v, min) {
 }
 const ttSupported = () => ext.ready && verGte(ext.version, '1.3.0');
 
-async function syncTikTok({ makeThumb, makeSlides, check, incremental, deep = true }) {
+async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, deep = true }) {
   const db = state.db;
   const start = Date.now();
   let order = 0, added = 0, done = 0;
@@ -3208,7 +3315,7 @@ async function syncTikTok({ makeThumb, makeSlides, check, incremental, deep = tr
     }
     if (t.kind) p.ttk = 1;   // soort (video/foto) bekend
     if (collection) setColl(p, collection, true);
-    if (!p.thumb && !p.hidden && t.cover) { await makeThumb(p, t.cover); await pause(60); }
+    if (!p.thumb && !p.hidden && t.cover) await makeThumb(p, t.cover);
     if (++done % 10 === 0) progress(-1, `tiktok, ${done} posts`);
   };
   const ttPosts = () => Object.values(db.posts).filter(p => p.src === 'tt');
@@ -3222,6 +3329,7 @@ async function syncTikTok({ makeThumb, makeSlides, check, incremental, deep = tr
   const fav = await extCall('ttList', { url: profile + '?tab=favorites', known }, TT_LONG);
   const favOk = fav.complete || fav.reason === 'known';
   for (const t of fav.tiles) { if (sync.stop) return { added }; await take(t, null); }
+  await drain();
   // Favorieten helemaal gelezen: wat niet langs kwam is geen favoriet meer; niet elke sync opnieuw alles doorlopen.
   if (fav.complete) for (const p of ttPosts()) if (p.ttSeen && !p.ttk) p.ttk = 1;
 
@@ -3254,6 +3362,7 @@ async function syncTikTok({ makeThumb, makeSlides, check, incremental, deep = tr
         const r = await extCall('ttList', known ? { url, known } : { url }, TT_LONG);
         complete = complete && r.complete;
         for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
+        await drain();
       }
     };
     await readAll(known);
@@ -3285,7 +3394,7 @@ async function syncTikTok({ makeThumb, makeSlides, check, incremental, deep = tr
       const r = await extCall('ttPhotos', { url: `https://www.tiktok.com/@${p.owner}/photo/${p.vid}` }, TT_LONG);
       if (!(await makeSlides(p, r.images || []))) photoFail++;
     } catch (e) {
-      if (e.code === 'closed' || e.code === 'login') throw e;
+      if (e.limit || e.upload || e.code === 'closed' || e.code === 'login') throw e;
       photoFail++;
     }
   }
@@ -4190,8 +4299,7 @@ function bind() {
     ghMsg('Koppeling bewaard.', 'ok');
     if (state.db) {
       try {
-        const remote = await ghGet();
-        if (remote) mergeInto(state.db, await decryptDb(remote, state.password));
+        await pullRemote();
         render(); save();
       } catch (e) { ghMsg('Bewaard, maar ophalen lukte niet: ' + e.message, 'err'); }
     } else {
@@ -4201,7 +4309,7 @@ function bind() {
   });
   $('#dBackup').addEventListener('click', () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(state.db, null, 2)], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(withoutPending(state.db), null, 2)], { type: 'application/json' }));
     a.download = `inspo-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });

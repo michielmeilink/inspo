@@ -77,7 +77,9 @@ export async function boot(browser, base, { version = '1.3.0' } = {}) {
     const req = route.request(), u = req.url(), m = req.method();
     if (/\/contents\/data\.enc/.test(u) && m === 'GET') return route.fulfill({ status: 404, body: '{}' });
     if (/\/contents\//.test(u) && m === 'PUT') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ content: { sha: 'put' } }) });
+    if (/\/graphql$/.test(u)) { commits.push(...JSON.parse(req.postData()).variables.input.fileChanges.additions.map(a => a.path)); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: 's' } } } }) }); }
     if (/\/git\/blobs/.test(u)) { const b = JSON.parse(req.postData()); commits.push('blob'); return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ sha: 'b' + b.content.length }) }); }
+    if (m === 'GET' && /\/git\/trees\//.test(u)) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tree: [] }) });
     if (/\/git\/trees/.test(u)) { const b = JSON.parse(req.postData()); commits.push(...b.tree.map(t => t.path)); }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: 's', object: { sha: 's' }, tree: { sha: 't' } }) });
   });
@@ -331,17 +333,20 @@ export async function run() {
       const known = await db(page, () => window.__calls.find(c => c[0] === 'ttList')[1].known);
       eq(known, [], 'favoriet zonder thumb → favorieten helemaal doorlopen');
     });
-    await test('stoppen na 1 TikTok-thumbnail: gecommit, volgende sync gaat verder', async () => {
+    await test('stoppen tijdens TikTok-thumbnails: lopende groepje van vier gecommit, volgende sync gaat verder', async () => {
       const { page, commits } = await boot(browser, base);
-      await page.evaluate(() => { let n = 0; window.__mock.bytes = async ({ url }) => { if (/tiktokcdn/.test(url) && ++n === 1) sync.stop = true; return {}; }; });
+      await page.evaluate(() => {
+        const L = window.__mock.ttList; window.__mock.ttList = async (a) => /tab=favorites/.test(a.url) ? { tiles: Array.from({ length: 10 }, (_, i) => S.tt('90' + i)), complete: true, reason: 'end' } : L(a);
+        window.__n = 0; window.__mock.bytes = async ({ url }) => { if (/tiktokcdn/.test(url) && ++__n === 1) sync.stop = true; return {}; };
+      });
       await syncNow(page);
       const first = await db(page, () => Object.values(state.db.posts).filter(p => p.src === 'tt' && p.thumb).length);
-      ok(first >= 1 && first < 3, 'na stop: ' + first);
+      eq([first, await db(page, () => __n)], [4, 4], 'na stop');
       ok(commits.some(p => p.startsWith('thumbs/')), 'gecommit');
       ok(await db(page, () => !state.db.ttSyncedAt), 'niet als klaar gemarkeerd');
       await page.evaluate(() => { window.__mock.bytes = async () => ({}); });
       await syncNow(page);
-      eq(await db(page, () => Object.values(state.db.posts).filter(p => p.src === 'tt' && p.thumb).length), 3);
+      eq(await db(page, () => Object.values(state.db.posts).filter(p => p.src === 'tt' && /^90/.test(p.vid) && p.thumb).length), 10);
     });
     await test('wall: TikTok mét thumb = echte thumbnail, zonder thumb = kaart', async () => {
       const { page, errors } = await boot(browser, base);

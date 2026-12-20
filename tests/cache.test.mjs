@@ -1,7 +1,10 @@
 // Lokale caches: thumbnails (Cache API) en data.enc (localStorage met blob-sha), en het geluid van de TikTok-speler.
 // Testdatabase en nagebootste GitHub; Michiels data.enc en thumbs/ worden nooit geserveerd.
+import { createHash } from 'node:crypto';
 import { launch, test, eq, ok } from './lib.mjs';
 import { serve, boot, syncNow } from './sync.test.mjs';
+
+const gitSha = (t) => createHash('sha1').update(`blob ${Buffer.byteLength(t)}\0${t}`).digest('hex');
 
 export async function run() {
   const srv = await serve();
@@ -46,9 +49,9 @@ export async function run() {
       await page.route(/api\.github\.com\/.*\/contents\/data\.enc/, (r) => {
         if (r.request().method() !== 'GET') return r.fallback();
         if (/raw/.test(r.request().headers().accept || '')) { raws++; return r.fulfill({ status: 200, body: 'blob-' + sha }); }
-        r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha }) });
+        r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: gitSha('blob-' + sha) }) });
       });
-      const get = () => page.evaluate(() => ghGet());
+      const get = () => page.evaluate(async () => (await ghGet()).text);
       eq(await get(), 'blob-aaa');
       eq(await get(), 'blob-aaa');
       eq(raws, 1, 'tweede keer geen download');

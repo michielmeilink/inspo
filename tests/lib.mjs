@@ -11,7 +11,12 @@ export function exe() {
 export const launch = () => chromium.launch({ executablePath: exe() });
 
 const results = [];
+// DEEL=2/4 draait alleen elke vierde test vanaf de tweede, om trage suites tegelijk in delen te draaien.
+const [deel, delen] = (process.env.DEEL || '1/1').split('/').map(Number);
+if (!(Number.isInteger(deel) && Number.isInteger(delen) && deel >= 1 && deel <= delen)) throw new Error('DEEL moet zoiets zijn als 2/4');
+let teller = 0;
 export async function test(name, fn) {
+  if (teller++ % delen !== deel - 1) return;
   try { await fn(); results.push([true, name]); console.log('  ok   ' + name); }
   catch (e) { results.push([false, name]); console.log('  FAIL ' + name + '\n       ' + (e && e.message)); }
 }
