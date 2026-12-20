@@ -996,7 +996,8 @@ const acctName = (a) => a && a.name ? '@' + a.name : `account ${a && a.id}`;
 const acctError = (now) => Object.assign(new Error(`instagram.com staat op een ander account (${acctName(now)}), maar inspo hoort bij ${acctName(state.db.igAcct)}. Er is niets van dat account overgenomen. Wissel op instagram.com van account en sync opnieuw.`), { code: 'acct' });
 async function igAccount(auto) {
   if (!verGte(ext.version, '1.7.0')) return false;
-  const r = await extCall('account'), now = { id: r.user, name: r.name }, db = state.db, old = db.igAcct;
+  const db = state.db, old = db.igAcct;
+  const r = await extCall('account', { known: (old && old.name && old.id) || '' }), now = { id: r.user, name: r.name };
   if (!now.id) throw new Error('Log in op instagram.com in deze browser en probeer het opnieuw.');
   if (old && old.id) {
     if (old.id !== now.id) throw acctError(now);
@@ -1004,7 +1005,9 @@ async function igAccount(auto) {
     return true;
   }
   if (auto) throw new Error('bevestig eerst je account: kies zelf een keer sync, instagram.');
-  if (!confirm(`instagram.com staat in deze browser op ${acctName(now)}.\n\nHoort inspo bij dit account? Een sync met een ander account wordt voortaan geweigerd.`)) throw new Error('account niet gekoppeld. Wissel op instagram.com van account en sync opnieuw.');
+  const wie = now.name ? `instagram.com staat in deze browser op ${acctName(now)}.`
+    : `Instagram gaf de naam van je account niet door (nummer ${now.id}). Herlaad instagram.com en kijk welk account daar open staat.`;
+  if (!confirm(`${wie}\n\nHoort inspo bij dit account? Een sync met een ander account wordt voortaan geweigerd.`)) throw new Error('account niet gekoppeld. Wissel op instagram.com van account en sync opnieuw.');
   const other = old && old.was && old.was !== now.id;
   db.igAcct = { id: now.id, name: now.name || '', at: Date.now(), ...((old && old.mixed) || other ? { mixed: 1 } : {}) };
   if (other) { db.igColls = {}; seqStale(db); }
@@ -1049,7 +1052,7 @@ function updateSyncUi() {
       + (() => { const c = Object.values(state.db.posts).filter(needsSlides).length; return c ? ` ${c} carousels wachten nog op hun slides (40 per sync).` : ''; })()
       + (ttSupported() && !verGte(ext.version, '1.4.0') ? ' Herlaad de extensie (versie 1.4.0) voor TikTok-carousels.' : '')
       + (verGte(ext.version, '1.3.0') && !verGte(ext.version, '1.5.0') ? ' Herlaad de extensie (versie 1.5.0) voor een snellere sync.' : '')
-      + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.7.0') ? ' Herlaad de extensie (versie 1.7.0): die controleert je Instagram-account.' : '')
+      + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.7.1') ? ' Herlaad de extensie (versie 1.7.1): die controleert je Instagram-account.' : '')
       + (() => {   // om te kunnen vergelijken met de Instagram-app
         const l = ((state.db.igSeq && Array.isArray(state.db.igSeq.top) && state.db.igSeq.top) || []).map(c => state.db.posts[c]).filter(Boolean);
         return l.length ? ` Nieuwste volgens Instagram: ${l.map(p => `@${p.owner || p.code}${p.hidden ? ' (verborgen in inspo)' : ''}`).join(', ')}.` : '';

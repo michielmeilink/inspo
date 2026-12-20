@@ -25,12 +25,16 @@ export async function run() {
     await t('eerste keer: vraagt of het account klopt, onthoudt het en toont het bij instellingen', async (page) => {
       eq((await syncNow(page, IG)).err, ''); eq((await syncNow(page, IG)).err, '');
       const r = await page.evaluate(() => ({ n: __asked.length, q: __asked[0], id: state.db.igAcct.id, s: $('#xStatus').textContent }));
+      eq(await page.evaluate(() => __calls.filter(c => c[0] === 'account').map(c => c[1].known)), ['', '1']);
       eq([r.n, r.id], [1, '1']); ok(/@eigen/.test(r.q), r.q); ok(/Instagram-account: @eigen\./.test(r.s), r.s);
     });
     await t('nee gezegd: niets gelezen en niets gekoppeld', async (page) => {
       const { err } = await syncNow(page, IG); ok(/niet gekoppeld/.test(err), err);
       eq(await page.evaluate(() => [!!state.db.igAcct, __calls.some(c => c[0] === 'savedPage'), Object.keys(state.db.posts).length]), [false, false, 0]);
     }, { yes: false });
+    await t('naam onbekend: de vraag zegt dat je het zelf op instagram.com moet nakijken', async (page) => {
+      eq((await syncNow(page, IG)).err, ''); const q = await page.evaluate(() => __asked[0]); ok(/naam/.test(q) && /Herlaad instagram\.com/.test(q) && !/undefined/.test(q), q);
+    }, { name: '' });
     await t('automatische sync vraagt niets en koppelt niets', async (page) => {
       const { err } = await syncNow(page, { auto: true, only: 'ig' }); ok(/bevestig/.test(err), err);
       eq(await page.evaluate(() => [__asked.length, !!state.db.igAcct, __calls.some(c => c[0] === 'savedPage')]), [0, false, false]);
@@ -66,7 +70,7 @@ export async function run() {
       await page.evaluate(() => { delete __mock.account; __mock.collectionPage = async () => ({ items: [S.ig('IG1'), S.ig('IG2')], next: null }); });
       eq((await syncNow(page, IG)).err, '');
       await page.evaluate(() => { __mock.collectionPage = async () => ({ items: [S.ig('IG1')], next: null }); }); eq((await syncNow(page, IG)).err, '');
-      const r = await page.evaluate(() => ({ c: state.db.posts.IG2.collections, s: $('#xStatus').textContent })); eq(r.c, ['Food']); ok(/versie 1\.7\.0/.test(r.s), r.s);
+      const r = await page.evaluate(() => ({ c: state.db.posts.IG2.collections, s: $('#xStatus').textContent })); eq(r.c, ['Food']); ok(/versie 1\.7\.1/.test(r.s), r.s);
     }, { version: '1.6.0' });
     await t('grens: 3 van 5, alles, of meer dan 5 gaat nooit vanzelf weg; een enkele wel', async (page) => {
       eq(await page.evaluate(() => [[3, 5, 2], [1, 1, 1], [1, 5, 0], [6, 100, 94], [2, 4, 2], [1, 2, 1], [2, 8, 6], [5, 40, 35], [0, 9, 9]].map(a => safeToRemove(...a))),

@@ -302,12 +302,14 @@ async function withAcct(get) {
 const handlers = {
   async ping() { return { version: VERSION }; },
 
-  async account() {
+  // known = het gekoppelde account: dan is de naam al bekend en is er geen extra verzoek nodig.
+  async account({ known } = {}) {
     const id = await igUserId();
     if (!id) throw fail('Log in op instagram.com in deze browser en probeer het opnieuw.', 'login');
     let name = '';
+    if (id === known) return { user: id, name };
     try { const j = await api(`/api/v1/users/${encodeURIComponent(id)}/info/`); name = (j.user && j.user.username) || ''; }
-    catch (e) { if (e.code === 'login' || e.code === 'rate') throw e; }   // zonder naam werkt de controle ook
+    catch {}   // de naam is alleen voor de melding: ook een weigering (429) houdt de sync niet tegen
     return { user: id, name };   // niet 'id': dat is het berichtnummer in bridge.js
   },
 
