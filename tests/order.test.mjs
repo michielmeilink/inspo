@@ -271,5 +271,28 @@ export async function run() {
       });
       eq(r, ['Z', 'A', 'X']);
     });
+    await t('post zonder plek in de feed staat nooit boven de nieuwste van Instagram (20 dec 2026)', async (page) => {
+      const r = await page.evaluate(async () => {
+        const out = {};
+        // Alleen via een collectie ontdekt, dus met de datum van de sync: hoort bij zijn publicatiedatum, anders net onder de nieuwste.
+        H.mk('A', 1); H.mk('B', 40); H.mk('LOS', 0, { takenAt: H.now - 20 * H.D }); H.mk('LOS2', 0); H.mk('tt:1', 0.5, { src: 'tt', vid: '1' }); H.seq(['A', 'B']);
+        render(); out.los = state.list.map(p => p.code).join();
+        // Stond bovenaan en ontbreekt nu in een volledig gelezen feed.
+        state.db.posts = {}; H.mk('U', 0, { takenAt: H.now - 60 * H.D }); H.mk('V', 0, { sr: H.now - 5 * H.D }); H.mk('A', 2); H.mk('B', 40); H.seq(['U', 'V', 'A', 'B']);
+        H.feed(['N', 'A', 'B']); state.db.igSeq.full = false; await H.sync(); out.weg = H.list().join();
+        out.kept = state.db.igSeq.codes.includes('U'); out.top = state.db.igSeq.top.join();
+        // Opnieuw bewaard: de feed zet hem gewoon weer bovenaan.
+        H.feed(['U', 'N', 'A', 'B']); await H.sync(); out.terug = H.list().join();
+        return out;
+      });
+      eq(r, { los: 'tt:1,A,LOS2,LOS,B', weg: 'N,A,V,B,U', kept: true, top: 'N,A,B', terug: 'U,N,A,V,B' });
+    });
+    await t('instellingen noemen de nieuwste posts volgens Instagram, ook een verborgen', async (page) => {
+      const r = await page.evaluate(async () => {
+        H.mk('A', 1, { owner: 'een' }); H.mk('B', 2, { owner: 'twee', hidden: true }); H.feed(['A', 'B']); await H.sync(); updateSyncUi();
+        return $('#xStatus').textContent;
+      });
+      ok(/Nieuwste volgens Instagram: @een, @twee \(verborgen in inspo\)\./.test(r), r);
+    });
   } finally { await browser.close(); srv.close(); }
 }

@@ -39,6 +39,7 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 
 **Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
 - `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
+- `igSeq.top` (20 dec 2026): de eerste drie codes die Instagram de laatste keer gaf; instellingen tonen de accounts. `igSeq.up`: posts die bovenaan stonden en die Instagram niet meer teruggaf; weer in de feed = eruit. Een post uit `up` of zonder plek in de feed komt in `feedDates` nooit boven de nieuwste uit de feed (datum: export, anders publicatiedatum, anders net eronder). `codes` zelf verliest niets.
 - `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
 - `feedDates` schat de rest uit de buren en slaat niets op. Een opnieuw bewaarde post sorteert op feedplek en toont zijn exportdatum.
 

@@ -174,13 +174,15 @@ function addPost(db, it) {
  * Instagram geeft geen opslagdatum mee, wel de volgorde van je opgeslagen posts. savedAt is daarom bij een sync alleen
  * het moment van ontdekken: een oude post die later gevonden werd, leek van vandaag (19 dec 2026).
  * db.igSeq = { t, full, n, tried, codes } bewaart die volgorde, nieuwste eerst, als één geheel. full = de hele feed is gelezen,
- * n = hoeveel posts dat de laatste keer waren.
+ * n = hoeveel posts dat de laatste keer waren, top = de eerste drie die Instagram de laatste keer gaf,
+ * up = posts die bovenaan stonden maar die Instagram niet meer teruggaf.
  * p.sr = echte opslagdatum uit een export. Geschatte datums worden nooit opgeslagen, alleen hier berekend. */
 let feedPos = new Map();   // code -> { date, rank }, ververst bij elke computeList
 function feedDates(db) {
   const out = new Map(), seq = db.igSeq;
   if (!seq || !seq.codes.length) return out;
-  const posts = [...new Set(seq.codes)].map(c => db.posts[c]).filter(Boolean), n = posts.length;
+  const up = new Set(Array.isArray(seq.up) ? seq.up : []);   // gelden hieronder als los
+  const posts = [...new Set(seq.codes)].filter(c => !up.has(c)).map(c => db.posts[c]).filter(Boolean), n = posts.length;
   const v = posts.map(p => p.sr || p.savedAt || 0);
   // Ankers: de reeks aflopende datums die de rest het goedkoopst verklaart. Een te late datum laag in de feed is gewoon
   // een late vondst; alles wat op één dag gevonden is, kost samen weinig. Een te vroege datum (opnieuw bewaard) is zeldzaam: 1.
@@ -211,6 +213,17 @@ function feedDates(db) {
     const step = lo == null ? 1000 : (top - lo) / (e - i + 1);
     for (let k = i; k < e; k++) out.set(posts[k].code, { date: hi = top - step * (k - i + 1), rank: k });
     i = e;
+  }
+  // Een losse post (geen plek in de feed) staat nooit boven de nieuwste uit de feed: zijn datum is dan die van de sync.
+  // Beste schatting: de publicatiedatum, anders net onder de nieuwste.
+  if (n) {
+    const newest = out.get(posts[0].code).date;
+    for (const p of Object.values(db.posts)) {
+      if (p.src || out.has(p.code)) continue;
+      if (!up.has(p.code) && (p.sr || p.savedAt || 0) < newest) continue;
+      const d = [p.sr, p.takenAt].find(x => x && x < newest);
+      out.set(p.code, { date: d || newest - 1, rank: 1e9 });
+    }
   }
   return out;
 }
@@ -996,6 +1009,10 @@ function updateSyncUi() {
       + (ttSupported() && !verGte(ext.version, '1.4.0') ? ' Herlaad de extensie (versie 1.4.0) voor TikTok-carousels.' : '')
       + (verGte(ext.version, '1.3.0') && !verGte(ext.version, '1.5.0') ? ' Herlaad de extensie (versie 1.5.0) voor een snellere sync.' : '')
       + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.6.0') ? ' Herlaad de extensie (versie 1.6.0): die blijft niet meer hangen op TikTok.' : '')
+      + (() => {   // om te kunnen vergelijken met de Instagram-app
+        const l = ((state.db.igSeq && Array.isArray(state.db.igSeq.top) && state.db.igSeq.top) || []).map(c => state.db.posts[c]).filter(Boolean);
+        return l.length ? ` Nieuwste volgens Instagram: ${l.map(p => `@${p.owner || p.code}${p.hidden ? ' (verborgen in inspo)' : ''}`).join(', ')}.` : '';
+      })()
       + (sync.lastError ? ` Laatste fout: ${sync.lastError}` : '');
   }
 }
@@ -1180,13 +1197,18 @@ async function runSync(opts = {}) {
     const rested = !before.tried || start - before.tried.t > 7 * 864e5;
     const wholeFeed = deep || (!before.full && rested);
     const seen = new Set(), cursors = new Set();
-    let mine = db.igSeq, ended = false, loop = false, moved = false;
+    let mine = db.igSeq, ended = false, loop = false, moved = false, top = before.top, up = before.up;
     await walk(async (maxId) => {
       const r = await extCall('savedPage', { maxId });
       for (const m of r.items || []) seen.add(m.code);
       if (db.igSeq !== mine) moved = true;   // samengevoegd of geïmporteerd tijdens het lezen
       const cur = db.igSeq;
-      mine = db.igSeq = { ...cur, t: Date.now(), full: false, codes: placeMissing(seen, cur.codes) };
+      if (seen.size) {
+        top = [...seen].slice(0, 3);
+        const first = before.codes.findIndex(c => seen.has(c));
+        up = [...new Set([...(Array.isArray(before.up) ? before.up : []), ...before.codes.slice(0, Math.max(0, first))])].filter(c => !seen.has(c));
+      }
+      mine = db.igSeq = { ...cur, t: Date.now(), full: false, top, up, codes: placeMissing(seen, cur.codes) };
       if (r.next && cursors.has(r.next)) { loop = true; return { ...r, next: null }; }
       cursors.add(r.next);
       ended = !r.next;
@@ -1201,7 +1223,7 @@ async function runSync(opts = {}) {
         const short = loop || seen.size < (before.n ? before.n * 0.8 : known / 2);
         const again = !loop && seen.size && before.tried && Math.abs(before.tried.n - seen.size) <= before.tried.n * 0.1;
         if (short && !again) db.igSeq = { ...cur, full: false, tried: { t: Date.now(), n: loop ? 0 : seen.size } };   // een lus bewijst niets
-        else if (!moved) db.igSeq = { t: Date.now(), full: true, n: seen.size, codes: placeMissing(seen, before.codes) };
+        else if (!moved) db.igSeq = { t: Date.now(), full: true, n: seen.size, top, up, codes: placeMissing(seen, before.codes) };
       } else if (!moved && before.full) db.igSeq = { ...cur, full: true };
     }
     const newSaved = added;
