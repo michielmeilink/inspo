@@ -866,7 +866,53 @@ async function ghCommitFiles(files, message, makeDb) {
 
 /* ---------- Sync met Instagram ---------- */
 const sync = { running: false, stop: false, lastError: '' };
-const pause = (ms) => new Promise(r => setTimeout(r, ms));
+/* Tijd per sync-stap (20 dec 2026), om te zien waar een trage sync blijft hangen. Alleen in deze browser (insp.syncTimes,
+ * laatste vijf), niet in de database. wait = onze eigen pauzes, save = opslaan op GitHub, late = wat de browser aan pauzes
+ * toevoegt: in een tabblad op de achtergrond mag hij timers tot een minuut uitstellen. De rest is ophalen. */
+const times = {
+  run: null, cur: null, t0: 0,
+  begin() { this.run = { at: Date.now(), ms: 0, end: 'bezig', steps: [] }; this.t0 = performance.now(); this.cur = null; },
+  step(n) {
+    if (!this.run) return;
+    this.close();
+    this.cur = { n, ms: 0, wait: 0, save: 0, late: 0, from: performance.now() };
+  },
+  close() {
+    const c = this.cur; this.cur = null;
+    if (!c) return;
+    const { from, ...s } = c;
+    s.ms = performance.now() - from;
+    for (const k of ['ms', 'wait', 'save', 'late']) s[k] = Math.round(s[k]);
+    this.run.steps.push(s);
+  },
+  add(k, ms) { if (this.cur) this.cur[k] += ms; },
+  finish(end) {
+    if (!this.run) return;
+    this.close();
+    this.run.ms = Math.round(performance.now() - this.t0); this.run.end = end;
+    store.set('syncTimes', [this.run, ...store.get('syncTimes', [])].slice(0, 5));
+    this.run = null;
+  },
+};
+function dur(ms) {
+  const s = Math.round(ms / 1000);
+  return s < 100 ? `${s} s` : `${Math.round(s / 60)} min`;
+}
+function timesHtml(runs) {
+  const t = runs && runs[0];
+  if (!t) return 'Hoelang elke stap duurt, staat hier na de volgende sync.';
+  const part = (s) => [[s.wait, 'pauzes'], [s.save, 'opslaan'], [s.late, 'vertraagd door de browser (meestal: tabblad op de achtergrond)']]
+    .filter(([ms]) => ms >= 1000).map(([ms, n]) => `${dur(ms)} ${n}`).join(', ');
+  const how = { klaar: '', gestopt: ' (gestopt)', fout: ' (met een fout gestopt)' }[t.end] || '';
+  return esc(`Sync van ${fmtDate(t.at, true)} duurde ${dur(t.ms)}${how}. Langste stap eerst:`) + '<ul class="ccheck">'
+    + [...t.steps].sort((a, b) => b.ms - a.ms).map(s => `<li>${esc(`${s.n}: ${dur(s.ms)}${part(s) ? `, waarvan ${part(s)}` : ''}`)}</li>`).join('') + '</ul>';
+}
+const pause = async (ms) => {
+  const t = performance.now();
+  await new Promise(r => setTimeout(r, ms));
+  const took = performance.now() - t, late = took - ms > 250 ? took - ms : 0;
+  times.add('wait', took - late); times.add('late', late);
+};
 const politePause = () => pause(1400 + Math.random() * 1600);
 function typeFromMedia(m, fallback) {
   if (m.product === 'clips') return 'reel';
@@ -931,6 +977,8 @@ function updateSyncUi() {
   }
   const cs = $('#cStatus');
   if (cs) cs.innerHTML = state.db ? collCheckHtml(state.db.collCheck) : '';
+  const ts = $('#tStatus');
+  if (ts) ts.innerHTML = timesHtml(store.get('syncTimes', []));
   const s = $('#xStatus');
   if (s) {
     if (!ext.ready) { s.textContent = 'De extensie is niet gevonden in deze browser.'; return; }
@@ -967,6 +1015,7 @@ async function runSync(opts = {}) {
   if (!ext.ready) return toast('Installeer eerst de inspo-extensie.');
   if (!ghOk()) return toast('Koppel eerst GitHub in instellingen. Daar worden de thumbnails bewaard.');
   sync.running = true; sync.stop = false; sync.lastError = '';
+  times.begin();
   updateSyncUi();
   const db = state.db;
   // Per platform (syncmenu): only = 'ig' of 'tt'. Zonder only: Instagram en daarna TikTok.
@@ -991,6 +1040,7 @@ async function runSync(opts = {}) {
     if (!batch.length) return;
     const files = batch; batch = [];
     let dirty = false;
+    const t0 = performance.now();
     progress(-1, `${files.length} thumbnails opslaan…`);
     try {
       await ghLocked(async () => {
@@ -1007,7 +1057,8 @@ async function runSync(opts = {}) {
         files.forEach(f => pendingImgs.delete(imgName(f)));
         setCache(blob, state.sha);
       });
-    } catch (e) { batch = [...files, ...batch]; e.upload = true; if (dirty && !saveTimer) markDirty(); throw e; }   // niet kwijt: de volgende poging neemt ze mee
+    } catch (e) { batch = [...files, ...batch]; e.upload = true; if (dirty && !saveTimer) markDirty(); throw e; }
+    finally { times.add('save', performance.now() - t0); }   // niet kwijt: de volgende poging neemt ze mee
     refreshThumbs();
     if (added > shown) { shown = added; showSynced(); }
     updateSyncUi();
@@ -1120,6 +1171,7 @@ async function runSync(opts = {}) {
    // Instagram. Een fout hier (bijv. niet ingelogd) houdt TikTok niet tegen; hij komt aan het eind in de melding.
    let igError = null;
    if (doIg) try {
+    times.step('Instagram: opgeslagen posts');
     // De saved-feed bepaalt de volgorde (zie feedDates). Helemaal lezen bij een grondige sync, en zolang dat nog niet gelukt is.
     const before = db.igSeq = db.igSeq || { t: 0, full: false, codes: [] };   // vast een lijst, zodat een import tijdens pagina 1 opvalt
     const rested = !before.tried || start - before.tried.t > 7 * 864e5;
@@ -1151,6 +1203,7 @@ async function runSync(opts = {}) {
     }
     const newSaved = added;
     shown = added; showSynced();   // de volgorde is nu bekend
+    times.step('Instagram: lijst van collecties');
     // Lijst van collecties: grondig altijd vers (opent bij Instagram een klein venster); snel uit de vorige keer,
     // tenzij de saved-feed een onbekende collectie noemt.
     let collections = null;
@@ -1167,6 +1220,7 @@ async function runSync(opts = {}) {
         }
       } else collections = cached;
     }
+    times.step('Instagram: collecties');
     // Snel: alleen als er nieuwe opgeslagen posts zijn en de feed geen collectie-id's gaf. Per collectie stoppen bij
     // de eerste pagina zonder werk; geen controle en niets weghalen (dat doet de wekelijkse grondige sync).
     if (!sync.stop && !deep && collections && newSaved && !sawIds) {
@@ -1230,6 +1284,7 @@ async function runSync(opts = {}) {
       }
       check.complete = !sync.stop;
     }
+    times.step('Instagram: losse posts');
     // Posts die niet (meer) in je saved-feed staan: los opvragen, maximaal 120 per sync.
     const rest = sync.stop ? [] : Object.values(db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).slice(0, deep ? 120 : 20);
     let i = 0;
@@ -1248,6 +1303,7 @@ async function runSync(opts = {}) {
       }
     }
     await drain();
+    times.step('Instagram: carrousels');
     // Carousels: alle slides bewaren, zodat bladeren ook op mobiel en zonder extensie werkt. Hooguit 40 per sync.
     // Alleen Instagram: TikTok-fotoposts hebben hun eigen stap (gaf "Ongeldige post-code: tt:…", 11 dec 2026).
     const carousels = sync.stop ? [] : Object.values(db.posts).filter(p => !p.src && needsSlides(p)).slice(0, deep ? 40 : 20);
@@ -1286,6 +1342,7 @@ async function runSync(opts = {}) {
         extCall('ttClose', {}, 15000).catch(() => {});
       }
     }
+    times.step('afronden');
     await drain().catch((e) => { if (e.limit) throw e; });   // restje van een onderbroken stap; lukt het niet, dan de volgende sync
     await flush();
     if (igError) {
@@ -1315,6 +1372,7 @@ async function runSync(opts = {}) {
     toast('Sync gestopt: ' + sync.lastError, 9000);
   } finally {
     progress(null);
+    times.finish(sync.lastError ? 'fout' : sync.stop ? 'gestopt' : 'klaar');
     sync.running = false; sync.stop = false;
     updateSyncUi();
     if (sync.lastError) setStatus('sync gestopt: ' + sync.lastError, 'err');
@@ -3281,6 +3339,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
   const db = state.db;
   const start = Date.now();
   let order = 0, added = 0, done = 0;
+  times.step('TikTok: lijst van collecties');
   // Toont TikTok het collectie-overzicht niet, dan toch de favorieten (eerder stopte dan de hele TikTok-sync).
   // Extensie ≥ 1.5.0 geeft collectionsError; een oudere gooit een fout, dan het profiel van de vorige keer.
   let profile, collections;
@@ -3322,6 +3381,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
 
   // Favorieten: incrementeel stopt de extensie na 12 bekende op rij. Mist er nog een thumbnail bij een post die
   // we op TikTok zagen, dan lopen we de favorieten helemaal door, want die post kan diep in de lijst staan.
+  times.step('TikTok: favorieten');
   progress(-1, 'tiktok-favorieten');
   // Ook helemaal doorlopen zolang van eerder gesyncte posts niet bekend is of het een fotopost is (extensie < 1.4.0).
   const missing = ttPosts().some(p => p.ttSeen && ((!p.thumb && !p.hidden && !p.gone) || !p.ttk));
@@ -3333,6 +3393,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
   // Favorieten helemaal gelezen: wat niet langs kwam is geen favoriet meer; niet elke sync opnieuw alles doorlopen.
   if (fav.complete) for (const p of ttPosts()) if (p.ttSeen && !p.ttk) p.ttk = 1;
 
+  times.step('TikTok: collecties');
   // Collecties, gegroepeerd op naam.
   const byName = new Map();
   for (const c of collections || []) {
@@ -3383,6 +3444,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
   }
   if (check) check.colls.push(...rows);
   if (sync.stop) return { added };
+  times.step('TikTok: fotoposts');
   // Fotoposts (carousels): de afbeeldingen van hun eigen pagina, hooguit 30 per sync.
   let photoFail = 0;
   const photos = ttPosts().filter(needsSlides).slice(0, 30);

@@ -35,6 +35,8 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 ```
 **Opslaan tijdens een sync (20 dec 2026):** `ghCommitFiles(files, message, makeDb)` zet ±40 beelden én `data.enc` in één GraphQL-verzoek (`createCommitOnBranch`) met `expectedHeadOid`. `makeDb(head)` leest en mengt de database van precies die commit; is de branch verder, dan opnieuw. Zo overschrijft een sync nooit een opslag van een ander apparaat. Weigert GitHub het verzoek, dan valt de sessie terug op losse blobs (`ghOneCall`). GitHub staat ±500 schrijfverzoeken per uur toe; bij een limiet stopt de sync. Een gewone `save()` laat beelden weg die nog niet op GitHub staan (`pendingImgs`, `withoutPending`) en versleutelt opnieuw als er intussen gesynct is. `state.sha` schuift pas op na geslaagd lezen en mengen: lees de database van GitHub altijd via `pullRemote`. Beelden worden per vier opgehaald (`makeThumb` verzamelt, `drain` haalt op en slaat op); `politePause` tussen pagina's van Instagram en TikTok blijft.
 
+**Tijd per sync-stap (20 dec 2026):** `times` meet elke stap van `runSync` (Instagram en TikTok, niet YouTube) en bewaart de laatste vijf syncs in `insp.syncTimes`, alleen in die browser. Te zien bij instellingen, onder Instagram-sync. Nieuwe stap in de sync: zet er `times.step('naam')` voor. `late` = pauzes die de browser oprekt, meestal in een tabblad op de achtergrond.
+
 **Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
 - `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
 - `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
@@ -184,6 +186,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
   - trage suites (`sync`, `background`) tegelijk in delen: `DEEL=1/4 node tests/run.mjs sync` t/m `4/4`;
+  - `times` (tijd per sync-stap);
   - `save` (sync opslaan: één verzoek, tweede apparaat, oude route, mislukte opslag; nagebootste repo);
   - `order` (opslagvolgorde: `igSeq`, `feedDates`, `sr`, samenvoegen, afgebroken feed);
   - `wall` (nieuwe posts op de wall tijdens een lopende sync);
