@@ -33,6 +33,11 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
          src /* ontbreekt = Instagram, 'yt' of 'tt' */, cm /* {collectienaam: tijdstip laatste wijziging lidmaatschap} */, vid /* id bij de bron */, ch /* YouTube-kanaal-id */, url /* TikTok-link uit de export */,
          slides /* [{t: naam in thumbs/, w, h, v?: video}] carousel-slides */, photo /* TikTok-fotopost */, ttk /* soort (video/foto) bekend */ }
 ```
+**Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
+- `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
+- `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
+- `feedDates` schat de rest uit de buren en slaat niets op. Een opnieuw bewaarde post sorteert op feedplek en toont zijn exportdatum.
+
 `editedAt` bepaalt bij het samenvoegen wiens tags, notitie of `hidden` wint. Collecties: per naam wint de kant met de nieuwste `cm[naam]` (ook een verwijdering); zonder `cm` aan beide kanten worden ze samengevoegd (`mergeColls`). De sync wijzigt lidmaatschap alleen via `setColl`. De rest wordt aangevuld of samengevoegd.
 
 ## app.js op hoofdlijnen
@@ -176,6 +181,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `tiktok` (lees-functies tegen fixtures);
   - `background` (extensie met een nagebootste chrome-API en een nep-TikTok-pagina);
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
+  - `order` (opslagvolgorde: `igSeq`, `feedDates`, `sr`, samenvoegen, afgebroken feed);
   - `wall` (nieuwe posts op de wall tijdens een lopende sync);
   - `data` (compressie, oud formaat, laden op het wachtwoordscherm; eigen nagemaakte `data.enc`);
   - `cache` (thumbnail- en data.enc-cache, TikTok-geluid);

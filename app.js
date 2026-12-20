@@ -143,6 +143,7 @@ function addPost(db, it) {
   if (it.type && (p.type === 'p' || !p.type) && it.type !== 'p') p.type = it.type;
   if (it.owner && !p.owner) p.owner = it.owner;
   if (it.savedAt && (!p.savedAt || it.savedAt > p.savedAt)) p.savedAt = it.savedAt;
+  if (it.sr && it.sr > (p.sr || 0)) p.sr = it.sr;
   if (it.caption && it.caption !== p.caption) p.caption = it.caption;
   if (it.thumb) p.thumb = it.thumb;
   if (it.collection) {
@@ -151,6 +152,60 @@ function addPost(db, it) {
   }
   return isNew;
 }
+
+/* ---------- Opslagdatum en volgorde ----------
+ * Instagram geeft geen opslagdatum mee, wel de volgorde van je opgeslagen posts. savedAt is daarom bij een sync alleen
+ * het moment van ontdekken: een oude post die later gevonden werd, leek van vandaag (19 dec 2026).
+ * db.igSeq = { t, full, n, tried, codes } bewaart die volgorde, nieuwste eerst, als één geheel. full = de hele feed is gelezen,
+ * n = hoeveel posts dat de laatste keer waren.
+ * p.sr = echte opslagdatum uit een export. Geschatte datums worden nooit opgeslagen, alleen hier berekend. */
+let feedPos = new Map();   // code -> { date, rank }, ververst bij elke computeList
+function feedDates(db) {
+  const out = new Map(), seq = db.igSeq;
+  if (!seq || !seq.codes.length) return out;
+  const posts = [...new Set(seq.codes)].map(c => db.posts[c]).filter(Boolean), n = posts.length;
+  const v = posts.map(p => p.sr || p.savedAt || 0);
+  // Ankers: de reeks aflopende datums die de rest het goedkoopst verklaart. Een te late datum laag in de feed is gewoon
+  // een late vondst; alles wat op één dag gevonden is, kost samen weinig. Een te vroege datum (opnieuw bewaard) is zeldzaam: 1.
+  const sure = posts.map(p => !!p.sr || (p.addedAt && p.savedAt < p.addedAt - 12 * 3600e3));
+  const day = v.map(x => new Date(x).toDateString()), perDay = {};
+  day.forEach((d, i) => { if (!sure[i]) perDay[d] = (perDay[d] || 0) + 1; });
+  const late = v.map((x, i) => !x ? 0 : sure[i] ? 1 : 0.6 / perDay[day[i]] + 0.001);
+  const cost = [], prev = [];
+  for (let j = 0; j <= n; j++) {            // j = n is het einde van de lijst
+    const vj = j < n ? v[j] : -1;
+    if (!vj) { cost[j] = Infinity; continue; }
+    let skip = 0; cost[j] = Infinity; prev[j] = -1;
+    for (let i = j - 1; i >= 0 && skip < cost[j]; i--) {
+      if (v[i] >= vj && v[i] && cost[i] + skip < cost[j]) { cost[j] = cost[i] + skip; prev[j] = i; }
+      skip += v[i] && v[i] < vj ? 1 : late[i];
+    }
+    if (skip < cost[j]) { cost[j] = skip; prev[j] = -1; }
+  }
+  const anchor = new Set();
+  for (let i = prev[n]; i >= 0; i = prev[i]) anchor.add(i);
+  // De rest komt gelijk verdeeld tussen de ankers eromheen.
+  let hi = null;
+  for (let i = 0; i < n;) {
+    if (anchor.has(i)) { hi = v[i]; out.set(posts[i].code, { date: hi, rank: i }); i++; continue; }
+    let e = i; while (e < n && !anchor.has(e)) e++;
+    const lo = e < n ? v[e] : null;
+    const top = hi ?? Math.max(seq.t || 0, lo || 0);
+    const step = lo == null ? 1000 : (top - lo) / (e - i + 1);
+    for (let k = i; k < e; k++) out.set(posts[k].code, { date: hi = top - step * (k - i + 1), rank: k });
+    i = e;
+  }
+  return out;
+}
+const sortDate = (p) => { const f = feedPos.get(p.code); return f ? f.date : p.sr || p.savedAt || 0; };
+const savedOf = (p) => p.sr || sortDate(p);   // om te tonen: een echte exportdatum gaat voor
+const byNew = (a, b) => {
+  const d = sortDate(b) - sortDate(a);
+  if (d) return d;
+  // Gelijke datum: feedplek, en posts zonder plek daarna (altijd, anders klopt de sortering niet met drie posts).
+  const rank = (p) => { const f = feedPos.get(p.code); return f ? f.rank : 1e9; };
+  return rank(a) - rank(b);
+};
 
 /* Lidmaatschap van een collectie wijzigen vanuit een sync. p.cm[naam] = tijdstip van de laatste wijziging,
  * zodat mergeInto weet welke kant nieuwer is; zonder tijdstip (oude data, import) worden collecties samengevoegd. */
@@ -171,6 +226,24 @@ function mergeColls(lp, rp) {
   for (const [c, t] of Object.entries(rcm)) if (t > (cm[c] || 0)) cm[c] = t;
   if (Object.keys(cm).length) lp.cm = cm;
 }
+const seqOk = (s) => !!s && Number.isFinite(s.t) && Array.isArray(s.codes) && s.codes.every(c => typeof c === 'string');
+// Er kwam een post bij zonder plek in de volgorde: de volgende sync leest de hele feed opnieuw. Altijd een nieuw object (zie runSync).
+function seqStale(db) { if (db.igSeq) db.igSeq = { ...db.igSeq, full: false }; }
+// Een volledig gelezen feed (seen) met de oude volgorde: wat ontbreekt blijft bij zijn oude buur. Zo raakt niets zijn plek kwijt
+// als Instagram de lijst stilletjes afkapt, en zakt een niet meer bewaarde post niet naar onderen.
+function placeMissing(seen, old) {
+  const rank = new Map([...seen].map((c, i) => [c, i])), after = new Map();
+  const first = old.find(c => rank.has(c)), lead = [];   // lead = wat boven de eerste overgebleven buur stond
+  let at = -1;   // verste plek tot nu toe; een opnieuw bewaarde post die naar boven ging, trekt zijn oude buren zo niet mee
+  for (const c of old) {
+    if (rank.has(c)) at = Math.max(at, rank.get(c));
+    else if (at < 0) lead.push(c);
+    else if (after.has(at)) after.get(at).push(c);
+    else after.set(at, [c]);
+  }
+  const out = [...seen].flatMap((c, i) => [...(c === first ? lead : []), c, ...(after.get(i) || [])]);
+  return first ? out : [...out, ...lead];
+}
 function mergeDb(local, remote) { return mergeInto(JSON.parse(JSON.stringify(local)), remote); }
 function mergeInto(out, remote) {
   if (!out.tk && remote.tk) out.tk = remote.tk;
@@ -189,16 +262,23 @@ function mergeInto(out, remote) {
   }
   if (remote.collCheck && (!out.collCheck || remote.collCheck.at > out.collCheck.at)) out.collCheck = remote.collCheck;
   for (const c of remote.collections || []) if (!out.collections.includes(c)) out.collections.push(c);
+  const theirs = seqOk(remote.igSeq) && (!out.igSeq || remote.igSeq.t > out.igSeq.t);
+  if (theirs) out.igSeq = remote.igSeq;   // als geheel, nooit per post
+  const inSeq = new Set(out.igSeq && out.igSeq.codes);
+  // Ook een post die alleen wij al hadden, kan in de winnende volgorde ontbreken (bijv. een import).
+  let unplaced = theirs && Object.values(out.posts).some(p => !p.src && !inSeq.has(p.code) && !(remote.posts || {})[p.code]);
   for (const [code, rp] of Object.entries(remote.posts || {})) {
     const lp = out.posts[code];
-    if (!lp) { out.posts[code] = rp; continue; }
+    if (!lp) { out.posts[code] = rp; if (!rp.src && !inSeq.has(code)) unplaced = true; continue; }
     mergeColls(lp, rp);
     for (const k of ['owner', 'caption', 'thumb', 'w', 'h', 'dur', 'mt', 'n', 'takenAt', 'audio', 'cl', 'pal', 'cv', 'ai', 'aiv', 'src', 'vid', 'ch', 'url', 'ttSeen', 'slides', 'photo', 'ttk']) if (!lp[k] && rp[k]) lp[k] = rp[k];
     if ((rp.savedAt || 0) > (lp.savedAt || 0)) lp.savedAt = rp.savedAt;
+    if ((rp.sr || 0) > (lp.sr || 0)) lp.sr = rp.sr;
     if ((rp.editedAt || 0) > (lp.editedAt || 0)) {
       lp.tags = rp.tags || []; lp.note = rp.note || ''; lp.hidden = !!rp.hidden; lp.acNo = rp.acNo || []; lp.editedAt = rp.editedAt;
     }
   }
+  if (unplaced) seqStale(out);
   return out;
 }
 
@@ -237,6 +317,12 @@ function maxTimestamp(entry) {
   });
   if (!t && typeof entry.timestamp === 'number') t = entry.timestamp;
   return t ? (t < 1e12 ? t * 1000 : t) : 0;
+}
+// Echte opslagdatum, alleen uit velden die dat zeker zijn: 'Saved on'/'Opgeslagen op', of de tijd van een regel in saved_posts.
+function realSaved(entry, file) {
+  const ms = (t) => typeof t === 'number' && t > 0 ? (t < 1e12 ? t * 1000 : t) : 0;
+  for (const [k, o] of Object.entries(entry.string_map_data || {})) if (/^(saved (on|at)|opgeslagen op|bewaard op)$/i.test(k.trim()) && o && ms(o.timestamp)) return ms(o.timestamp);
+  return /(^|\/)saved_posts[ _()\d]*\.json$/i.test(file.name) ? ms(entry.timestamp) : 0;
 }
 function ownerOf(entry) {
   if (typeof entry.title === 'string' && entry.title && !COLL_TITLE.test(entry.title) && !POST_RE.test(entry.title)) return fixText(entry.title);
@@ -300,7 +386,7 @@ function parseExport(files) {
           continue;
         }
         for (const p of posts) {
-          items.push({ ...p, owner: ownerOf(entry), caption: captionOf(entry), savedAt: maxTimestamp(entry), collection: isColl ? current : null });
+          items.push({ ...p, owner: ownerOf(entry), caption: captionOf(entry), savedAt: maxTimestamp(entry), sr: isColl || posts.length > 1 ? 0 : realSaved(entry, f), collection: isColl ? current : null });
         }
       }
     }
@@ -349,13 +435,13 @@ async function importFiles(fileList) {
   for (const f of files.filter(f => f.backup)) mergeInto(state.db, f.backup);
   const items = parseExport(files.filter(f => f.json));
   for (let i = 0; i < items.length; i++) {
-    addPost(state.db, items[i]);
+    if (addPost(state.db, items[i])) seqStale(state.db);
     if (i % 300 === 299) { progress(0.62 + 0.18 * (i / items.length), `posts verwerken: ${i + 1} van ${items.length}`); await nextFrame(); }
   }
   const tts = files.filter(f => f.json).flatMap(f => parseTikTok(f.json));
   if (tts.length) addTikToks(state.db, tts);
   const added = Object.keys(state.db.posts).length - before;
-  render();
+  showSynced(true);   // met de speler open pas na sluiten, anders bewerk je een andere post dan je ziet
   progress(0.85, 'opslaan…');
   clearTimeout(saveTimer);
   await save();
@@ -848,9 +934,12 @@ async function runSync(opts = {}) {
     if (added > shown) { shown = added; showSynced(); }
     updateSyncUi();
   };
-  const ensure = (m) => {
+  // near = de bekende post er direct boven in een collectie. Een post die alleen daar staat is niet van vandaag, maar ouder dan near.
+  const ensure = (m, near) => {
     if (db.posts[m.code]) return false;
-    addPost(db, { code: m.code, type: typeFromMedia(m, 'p'), owner: m.owner, caption: m.caption, savedAt: start - (order++) * 1000 });
+    let savedAt = start - (order++) * 1000;
+    if (near) { const f = feedDates(db).get(near.code); const d = f ? f.date : near.sr || near.savedAt; if (d) savedAt = d - 1; }
+    addPost(db, { code: m.code, type: typeFromMedia(m, 'p'), owner: m.owner, caption: m.caption, savedAt });
     added++;
     return true;
   };
@@ -892,12 +981,13 @@ async function runSync(opts = {}) {
     return true;
   };
   // Eén pagina verwerken: posts bijwerken en meteen thumbnails maken. Geeft terug hoeveel er te doen was.
-  const handle = async (items, collection) => {
+  // ctx.near loopt door over de pagina's van één collectie.
+  const handle = async (items, collection, ctx) => {
     let work = 0;
     for (const m of items) {
       if (sync.stop) break;
-      if (ensure(m)) work++;
-      const p = db.posts[m.code];
+      if (ensure(m, collection && ctx.near)) work++;
+      const p = ctx.near = db.posts[m.code];
       if (m.audio && !p.audio) work++;   // muziek nog niet bekend: deze pagina telt als werk
       if (collection && setColl(p, collection, true)) work++;
       if (!collection && Array.isArray(m.colls)) {
@@ -917,11 +1007,12 @@ async function runSync(opts = {}) {
   // want Instagram zet een post die je later aan een collectie toevoegt niet altijd bovenaan.
   const walk = async (fetchPage, collection, label, done = () => true) => {
     let next = null, page = 0;
+    const ctx = { near: null };
     do {
       if (sync.stop) return;
       progress(-1, `${label}, pagina ${++page}${made ? `, ${made} thumbnails` : ''}`);
       const r = await fetchPage(next);
-      const work = await handle(r.items || [], collection);
+      const work = await handle(r.items || [], collection, ctx);
       next = r.next;
       if (incremental && work === 0 && done()) break;   // niets nieuws en alle thumbnails aanwezig
       if (next) await politePause();
@@ -932,7 +1023,35 @@ async function runSync(opts = {}) {
    // Instagram. Een fout hier (bijv. niet ingelogd) houdt TikTok niet tegen; hij komt aan het eind in de melding.
    let igError = null;
    if (doIg) try {
-    await walk((maxId) => extCall('savedPage', { maxId }), null, 'opgeslagen');
+    // De saved-feed bepaalt de volgorde (zie feedDates). Helemaal lezen bij een grondige sync, en zolang dat nog niet gelukt is.
+    const before = db.igSeq = db.igSeq || { t: 0, full: false, codes: [] };   // vast een lijst, zodat een import tijdens pagina 1 opvalt
+    const rested = !before.tried || start - before.tried.t > 7 * 864e5;
+    const wholeFeed = deep || (!before.full && rested);
+    const seen = new Set(), cursors = new Set();
+    let mine = db.igSeq, ended = false, loop = false, moved = false;
+    await walk(async (maxId) => {
+      const r = await extCall('savedPage', { maxId });
+      for (const m of r.items || []) seen.add(m.code);
+      if (db.igSeq !== mine) moved = true;   // samengevoegd of geïmporteerd tijdens het lezen
+      const cur = db.igSeq;
+      mine = db.igSeq = { ...cur, t: Date.now(), full: false, codes: placeMissing(seen, cur.codes) };
+      if (r.next && cursors.has(r.next)) { loop = true; return { ...r, next: null }; }
+      cursors.add(r.next);
+      ended = !r.next;
+      return r;
+    }, null, 'opgeslagen', () => !wholeFeed);
+    if (db.igSeq !== mine) moved = true;
+    if (!sync.stop && db.igSeq) {
+      const cur = db.igSeq;
+      const known = Object.values(db.posts).filter(p => !p.src && !p.gone).length;
+      if (ended || loop) {
+        // Veel te kort? Dan brak Instagram de lijst waarschijnlijk af: later opnieuw. Twee keer even kort = echt opgeruimd.
+        const short = loop || seen.size < (before.n ? before.n * 0.8 : known / 2);
+        const again = !loop && seen.size && before.tried && Math.abs(before.tried.n - seen.size) <= before.tried.n * 0.1;
+        if (short && !again) db.igSeq = { ...cur, full: false, tried: { t: Date.now(), n: loop ? 0 : seen.size } };   // een lus bewijst niets
+        else if (!moved) db.igSeq = { t: Date.now(), full: true, n: seen.size, codes: placeMissing(seen, before.codes) };
+      } else if (!moved && before.full) db.igSeq = { ...cur, full: true };
+    }
     const newSaved = added;
     if (added > shown) { shown = added; showSynced(); }
     // Lijst van collecties: grondig altijd vers (opent bij Instagram een klein venster); snel uit de vorige keer,
@@ -3029,7 +3148,7 @@ function addTikToks(db, list) {
   const now = Date.now();
   list.forEach((it, i) => {
     const code = 'tt:' + it.vid;
-    const isNew = addPost(db, { code, type: 'tiktok', savedAt: it.savedAt || now - i * 1000 });
+    const isNew = addPost(db, { code, type: 'tiktok', savedAt: it.savedAt || now - i * 1000, sr: it.savedAt || 0 });
     const p = db.posts[code];
     Object.assign(p, { src: 'tt', vid: it.vid, w: 9, h: 16 });
     if (!p.url && /^https:\/\/(www\.|m\.|vm\.)?tiktok(v)?\.com\//.test(it.url)) p.url = it.url;
@@ -3215,6 +3334,7 @@ function matchesIn(scope) {
   return arr;
 }
 function computeList() {
+  feedPos = feedDates(state.db);
   const arr = matchesIn(inView);
   if (state.like || state.vq) return arr;
   if (state.sort === 'shuffle') {
@@ -3222,11 +3342,11 @@ function computeList() {
     return arr.sort((a, b) => shuffleRanks.get(a.code) - shuffleRanks.get(b.code));
   }
   const by = {
-    new: (a, b) => (b.savedAt || 0) - (a.savedAt || 0),
-    old: (a, b) => (a.savedAt || 0) - (b.savedAt || 0),
-    owner: (a, b) => (a.owner || '~').localeCompare(b.owner || '~') || (b.savedAt - a.savedAt),
-    edited: (a, b) => (b.editedAt || 0) - (a.editedAt || 0) || (b.savedAt - a.savedAt),
-    color: (a, b) => colorKey(a) - colorKey(b) || (b.savedAt || 0) - (a.savedAt || 0),
+    new: byNew,
+    old: (a, b) => byNew(b, a),
+    owner: (a, b) => (a.owner || '~').localeCompare(b.owner || '~') || byNew(a, b),
+    edited: (a, b) => (b.editedAt || 0) - (a.editedAt || 0) || byNew(a, b),
+    color: (a, b) => colorKey(a) - colorKey(b) || byNew(a, b),
   }[state.sort];
   return arr.sort(by);
 }
@@ -3298,7 +3418,7 @@ function cropHtml(p) {
   const name = esc(who(p));
   if (p.gone) return `<div class="crop gone"><span class="ph">${name}<br>niet meer beschikbaar</span></div>`;
   // TikTok zonder thumbnail (nog niet gesynct): een kaart zonder iframe. Een speler per tegel laat TikTok (Akamai) blokkeren.
-  if (p.src === 'tt' && !p.thumb) return `<div class="crop ttcard"><span class="ph">tiktok${p.savedAt ? `<br>${fmtDate(p.savedAt)}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
+  if (p.src === 'tt' && !p.thumb) return `<div class="crop ttcard"><span class="ph">tiktok${savedOf(p) ? `<br>${fmtDate(savedOf(p))}` : ''}</span><i class="tt-play" aria-hidden="true"></i></div>`;
   if (p.thumb) {
     const u = thumbMem.get(p.thumb);
     return `<div class="crop thumb"><img alt=""${u ? ` class="in" src="${u}"` : ''} data-thumb="${esc(p.thumb)}"><span class="ph">${name}</span></div>`;
@@ -3311,7 +3431,7 @@ function rowHtml(p, i) {
     <span class="r-owner">${esc(who(p))}</span>
     <span class="r-cap">${p.tags.length ? `<span class="r-tags">${esc(p.tags.map(t => '#' + t).join(' '))}</span> ` : ''}${esc(cap)}</span>
     <span class="r-coll">${esc(p.collections.join(', '))}</span>
-    <span class="r-date">${fmtDate(p.savedAt)}</span>
+    <span class="r-date">${fmtDate(savedOf(p))}</span>
   </li>`;
 }
 
@@ -3608,7 +3728,7 @@ function openPost(i) {
   for (const n of [state.list[i + 1], state.list[i - 1]]) if (n && n.thumb) thumbUrl(n.thumb).catch(() => {});
   $('#sOwner').textContent = who(p);
   $('#sOwner').href = ownerUrl(p);
-  $('#sMeta').textContent = `${p.src ? SRC_NAME[p.src] + ' ' : ''}${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${p.savedAt ? ', opgeslagen ' + fmtDate(p.savedAt, true) : ''}`;
+  $('#sMeta').textContent = `${p.src ? SRC_NAME[p.src] + ' ' : ''}${typeLabel[p.type] || 'post'}${p.dur ? ', ' + fmtDur(p.dur) : ''}${savedOf(p) ? ', opgeslagen ' + fmtDate(savedOf(p), true) : ''}`;
   renderScreenColls(p);
   renderScreenExtras(p);
   $('#sCaption').textContent = p.caption || '';
