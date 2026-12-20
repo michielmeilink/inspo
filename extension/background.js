@@ -286,9 +286,30 @@ async function igCollectionsFromPage() {
 }
 const collectionsApi = () => handlers.collectionsApiOnly();
 
+/* ---------- Welk Instagram-account ----------
+ * Alleen het nummer van het ingelogde account (cookie ds_user_id); de sessiecookie wordt niet gelezen. Elke lijst meldt
+ * zijn account mee, zodat het dashboard nooit de lijst van een ander account verwerkt (20 dec 2026). */
+async function igUserId() {
+  const c = await chrome.cookies.get({ url: IG + '/', name: 'ds_user_id' });
+  return (c && c.value) || '';
+}
+async function withAcct(get) {
+  const before = await igUserId(), r = await get(), after = await igUserId();
+  return { ...r, acct: before === after ? after : 'gewisseld' };
+}
+
 /* ---------- Commando's ---------- */
 const handlers = {
   async ping() { return { version: VERSION }; },
+
+  async account() {
+    const id = await igUserId();
+    if (!id) throw fail('Log in op instagram.com in deze browser en probeer het opnieuw.', 'login');
+    let name = '';
+    try { const j = await api(`/api/v1/users/${encodeURIComponent(id)}/info/`); name = (j.user && j.user.username) || ''; }
+    catch (e) { if (e.code === 'login' || e.code === 'rate') throw e; }   // zonder naam werkt de controle ook
+    return { user: id, name };   // niet 'id': dat is het berichtnummer in bridge.js
+  },
 
   async media({ code }) {
     const j = await api(`/api/v1/media/${codeToId(code)}/info/`);
@@ -297,17 +318,17 @@ const handlers = {
     return { media: media(m) };
   },
 
-  async savedPage({ maxId }) {
+  savedPage: ({ maxId }) => withAcct(async () => {
     const j = await api('/api/v1/feed/saved/posts/' + (maxId ? `?max_id=${encodeURIComponent(maxId)}` : ''));
     return { items: feedItems(j), next: j.more_available ? (j.next_max_id || null) : null };
-  },
+  }),
 
-  async collections() {
+  collections: () => withAcct(async () => {
     // Het oude lijst-adres gaf op 2 dec 2026 een 404, ook ingelogd. Dan lezen we je "Opgeslagen"-pagina.
     try { return await collectionsApi(); }
     catch (e) { if (e.code !== 'gone' && e.code !== 'http') throw e; }
     return { ...(await igCollectionsFromPage()), fromPage: true };
-  },
+  }),
 
   async collectionsApiOnly() {
     const out = [];
@@ -326,10 +347,10 @@ const handlers = {
     return { collections: out };
   },
 
-  async collectionPage({ id, maxId }) {
+  collectionPage: ({ id, maxId }) => withAcct(async () => {
     const j = await api(`/api/v1/feed/collection/${encodeURIComponent(id)}/posts/` + (maxId ? `?max_id=${encodeURIComponent(maxId)}` : ''));
     return { items: feedItems(j), next: j.more_available ? (j.next_max_id || null) : null };
-  },
+  }),
 
   async ttCollections() {
     ttClosed = false; fronts = 0;   // begin van een nieuwe sync

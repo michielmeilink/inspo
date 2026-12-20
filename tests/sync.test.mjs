@@ -187,7 +187,8 @@ export async function run() {
       ok(await db(page, () => !state.db.posts['tt:333'].collections.includes('Food')), '333 uit Food (volledig gelezen na afwijkend aantal)');
     });
     await test('verwijderd uit IG-collectie: post gaat eruit, blijft eruit na samenvoegen, staat in controle', async () => {
-      const { page } = await boot(browser, base);
+      const { page } = await boot(browser, base, { version: '1.7.0' });
+      await page.evaluate(() => { window.confirm = () => true; window.__mock.account = async () => ({ user: '1', name: 'eigen' }); });
       await page.evaluate(() => { window.__mock.collectionPage = async () => ({ items: [S.ig('IG1'), S.ig('IG2')], next: null }); });
       await syncNow(page);
       ok(await db(page, () => state.db.posts.IG2.collections.includes('Food')), 'IG2 eerst in Food');

@@ -40,6 +40,8 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 **Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
 - `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
 - `igSeq.top` (20 dec 2026): de eerste drie codes die Instagram de laatste keer gaf; instellingen tonen de accounts. `igSeq.up`: posts die bovenaan stonden en die Instagram niet meer teruggaf; weer in de feed = eruit. Een post uit `up` of zonder plek in de feed komt in `feedDates` nooit boven de nieuwste uit de feed (datum: export, anders publicatiedatum, anders net eronder). `codes` zelf verliest niets.
+- **Instagram-account (v1.1.9, extensie 1.7.0):** `db.igAcct = { id, name, at, mixed, was }`. `igAccount()` vraagt de extensie (`account`: cookie `ds_user_id`, nooit de sessiecookie) welk account is ingelogd; de eerste keer een bevestiging, automatisch nooit koppelen. `savedPage`, `collections` en `collectionPage` melden `acct`; `sameAcct` weigert elk antwoord van een ander account vóór verwerking. Loskoppelen: "ander Instagram-account" (leeg id, nieuwste `at` wint). Zonder controle (oude extensie) of na een wissel (`mixed`) haalt de sync niets uit Instagram-collecties.
+- `safeToRemove`: hooguit 5 posts en hooguit een kwart van de collectie, of één post als er meer in zitten. Extensie-antwoorden mogen geen veld `id` hebben: dat is het berichtnummer.
 - `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
 - `feedDates` schat de rest uit de buren en slaat niets op. Een opnieuw bewaarde post sorteert op feedplek en toont zijn exportdatum.
 
@@ -221,6 +223,13 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - Een tegel zonder thumbnail is een embed. Bij een staande reel met een liggende video blijven daar soms zwarte balken in zitten, of een "Watch on Instagram"-label. Na een volledige sync heeft elke post een echte thumbnail.
 - De embed-fallback heeft geen eigen tijdlijn. Video-URL's van Instagram verlopen; de speler haalt ze daarom elke keer vers op (met 20 minuten cache).
 - GitHub Pages bouwt bij elke commit opnieuw (zachte limiet van ongeveer 10 builds per uur). Data en thumbnails komen via de API en raw, dus daar heeft dat geen last van.
+
+## Openstaand (20 dec 2026, hier verder)
+1. **Opgelost: nieuwste Instagram-post ontbrak, zes andere stonden erboven.** Na een sync met het goede account open klopte de volgorde (door Michiel bevestigd). Vrijwel zeker las een eerdere sync een ander account: een post die op het goede account gewoon bewaard is, heette toen "niet meer in deze collectie". Vanaf v1.1.9 controleert de sync het account.
+2. **Vijf collecties weken sterk af** op 20 dec: waarschijnlijk dezelfde oorzaak. Nakijken bij de eerstvolgende grondige sync.
+3. **Drie posts onterecht uit een collectie gehaald** (grondige sync 13:30): knop "zet terug" staat vanaf v1.1.9 in de collectiecontrole bij instellingen. Doen vóór de volgende grondige sync, want die overschrijft `db.collCheck`.
+   - Posts van het andere account staan nog in inspo en in de vijf collecties. Houden of weghalen: keuze van Michiel.
+4. **TikTok met extensie 1.6.0 is nog niet getest**; laatste geslaagde sync 18 dec. "Grondig" in het syncmenu doet alleen Instagram; TikTok apart kiezen.
 
 ## Volgende wensen (nog niet gebouwd)
 - **YouTube**: *Later bekijken* zit niet in de API, wel in Google Takeout (CSV). Eigen playlists kunnen via `playlists?mine=true`.

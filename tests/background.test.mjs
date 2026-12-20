@@ -78,6 +78,7 @@ function fakeChrome(page, site) {
       update: async () => { calls.front++; if (!site.stuck) await page.evaluate(() => { window.__front = true; }); return {}; },
       remove: async () => { calls.removed++; },
     },
+    cookies: { get: async ({ name }) => name === 'ds_user_id' && site.igUser ? { value: site.igUser() } : null },
     scripting: {
       executeScript: async ({ func, args = [], world }) => {
         if (world === 'MAIN') {
@@ -114,12 +115,19 @@ export async function run() {
   };
   try {
     console.log('background.js — TikTok-commando\'s');
-    await test('manifest: versie 1.6.0, TikTok-hosts, tiktok.js aanwezig', async () => {
+    await test('manifest: versie 1.7.0, TikTok-hosts, tiktok.js aanwezig', async () => {
       const m = JSON.parse(read('manifest.json'));
-      eq(m.version, '1.6.0');
+      eq(m.version, '1.7.0'); ok(m.permissions.includes('cookies'));
       for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
         ok(m.host_permissions.includes(h), 'mist ' + h);
       ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));
+    });
+    await test('account: nummer uit de cookie, naam als die er is; elke lijst meldt zijn account; uitgelogd geeft een duidelijke fout', async () => {
+      const { h } = await fresh({ igUser: () => '42', igPage: { status: 200, text: JSON.stringify({ status: 'ok', items: [], user: { username: 'testuser' } }) } });
+      eq(await h.account({}), { user: '42', name: 'testuser' });
+      eq((await h.savedPage({})).acct, '42'); eq((await h.collectionPage({ id: '1' })).acct, '42'); eq((await h.collections({})).acct, '42');
+      const b = await fresh({ igUser: () => '7', igPage: { status: 404, text: '{}' } }); eq(await b.h.account({}), { user: '7', name: '' });
+      const c = await fresh({}); let code = ''; try { await c.h.account({}); } catch (e) { code = e.code; } eq(code, 'login');
     });
     await test('ttCollections: profiel + alle collecties, via favorieten → subtab', async () => {
       const colls = Array.from({ length: 34 }, (_, i) => ({ id: String(7300000000000000000n + BigInt(i)), name: 'C' + i, count: i + 1 }));

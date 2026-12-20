@@ -278,6 +278,7 @@ function mergeDb(local, remote) { return mergeInto(JSON.parse(JSON.stringify(loc
 function mergeInto(out, remote) {
   if (!out.tk && remote.tk) out.tk = remote.tk;
   if ((remote.syncedAt || 0) > (out.syncedAt || 0)) out.syncedAt = remote.syncedAt;
+  if (remote.igAcct && (!out.igAcct || (remote.igAcct.at || 0) > (out.igAcct.at || 0))) out.igAcct = remote.igAcct;
   if (!out.ytClient && remote.ytClient) out.ytClient = remote.ytClient;
   if ((remote.ytSyncedAt || 0) > (out.ytSyncedAt || 0)) out.ytSyncedAt = remote.ytSyncedAt;
   if ((remote.ttSyncedAt || 0) > (out.ttSyncedAt || 0)) out.ttSyncedAt = remote.ttSyncedAt;
@@ -951,7 +952,7 @@ function applyMeta(p, m) {
 // Posts uit een collectie halen alleen na een volledige doorloop die echt iets teruggaf, en niet als het meer dan
 // de helft zou zijn (dan is er eerder iets mis met het lezen): die blijven als "extra" in de controle staan.
 function safeToRemove(nExtra, nLocal, nSeen) {
-  return nExtra > 0 && nSeen > 0 && (nExtra <= 3 || nExtra * 2 <= nLocal);
+  return nExtra > 0 && nSeen > 0 && nExtra <= 5 && (nExtra * 4 <= nLocal || (nExtra === 1 && nLocal > 1));
 }
 function collCheckHtml(check) {
   if (!check) return 'Collecties zijn nog niet gecontroleerd. Dat gebeurt bij de volgende sync.';
@@ -974,9 +975,47 @@ function collCheckHtml(check) {
     const parts = [`${naam} meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
     if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`${naam} gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
     if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam} (te veel om automatisch weg te halen): ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
-    if (r.removed && r.removed.length) parts.push(`Uit deze collectie gehaald, want niet meer in de collectie op ${naam}: ${r.removed.map(c => link(c, r.src)).join(', ')}.`);
+    if (r.removed && r.removed.length) parts.push(`Uit deze collectie gehaald, want niet meer in de collectie op ${naam}: ${r.removed.map(c => link(c, r.src)).join(', ')}. <button type="button" class="text" data-restore="${check.colls.indexOf(r)}">zet terug</button>`);
     return `<li><b>${esc(r.name)}</b>: ${parts.map(x => x.includes('<a') ? x : esc(x)).join(' ')}</li>`;
   }).join('') + '</ul>';
+}
+// Wat de controle uit een collectie haalde, weer terugzetten (knop in de controle).
+function restoreRemoved(i) {
+  const r = state.db.collCheck && state.db.collCheck.colls[i];
+  if (!r || !r.removed) return;
+  let n = 0;
+  for (const c of r.removed) { const p = state.db.posts[r.src === 'tt' ? 'tt:' + c : c]; if (p && setColl(p, r.name, true)) n++; }
+  r.extra = [...(r.extra || []), ...r.removed]; r.local += n; delete r.removed;
+  markDirty(); updateSyncUi(); render();
+  toast(`${n} ${n === 1 ? 'post' : 'posts'} teruggezet in ${r.name}.`);
+}
+/* ---------- Instagram-account ----------
+ * db.igAcct = { id, name, at, mixed }: het account waar deze bibliotheek bij hoort. Loskoppelen = leeg id, de nieuwste at wint
+ * bij samenvoegen. mixed = ooit van account gewisseld: dan nooit meer posts uit Instagram-collecties weghalen. */
+const acctName = (a) => a && a.name ? '@' + a.name : `account ${a && a.id}`;
+const acctError = (now) => Object.assign(new Error(`instagram.com staat op een ander account (${acctName(now)}), maar inspo hoort bij ${acctName(state.db.igAcct)}. Er is niets van dat account overgenomen. Wissel op instagram.com van account en sync opnieuw.`), { code: 'acct' });
+async function igAccount(auto) {
+  if (!verGte(ext.version, '1.7.0')) return false;
+  const r = await extCall('account'), now = { id: r.user, name: r.name }, db = state.db, old = db.igAcct;
+  if (!now.id) throw new Error('Log in op instagram.com in deze browser en probeer het opnieuw.');
+  if (old && old.id) {
+    if (old.id !== now.id) throw acctError(now);
+    if (now.name && now.name !== old.name) db.igAcct = { ...old, name: now.name, at: Date.now() };
+    return true;
+  }
+  if (auto) throw new Error('bevestig eerst je account: kies zelf een keer sync, instagram.');
+  if (!confirm(`instagram.com staat in deze browser op ${acctName(now)}.\n\nHoort inspo bij dit account? Een sync met een ander account wordt voortaan geweigerd.`)) throw new Error('account niet gekoppeld. Wissel op instagram.com van account en sync opnieuw.');
+  const other = old && old.was && old.was !== now.id;
+  db.igAcct = { id: now.id, name: now.name || '', at: Date.now(), ...((old && old.mixed) || other ? { mixed: 1 } : {}) };
+  if (other) { db.igColls = {}; seqStale(db); }
+  markDirty();
+  return true;
+}
+// Antwoord van de extensie alleen gebruiken als het van het gekoppelde account is.
+function sameAcct(r) {
+  const a = state.db.igAcct;
+  if (r.acct && a && a.id && r.acct !== a.id) throw acctError({ id: r.acct });
+  return r;
 }
 function missingThumbs() { return state.db ? Object.values(state.db.posts).filter(p => !p.src && !p.thumb && !p.gone && !p.hidden).length : 0; }
 function updateSyncUi() {
@@ -999,7 +1038,9 @@ function updateSyncUi() {
     if (!ext.ready) { s.textContent = 'De extensie is niet gevonden in deze browser.'; return; }
     if (!state.db) { s.textContent = `Extensie ${ext.version} is actief.`; return; }
     const miss = missingThumbs();
+    const ac = state.db.igAcct;
     s.textContent = `Extensie ${ext.version} is actief. `
+      + (ac && ac.id ? `Instagram-account: ${acctName(ac)}. ` : '')
       + (state.db.syncedAt ? `Laatste sync: ${fmtDate(state.db.syncedAt, true)}. ` : 'Nog geen volledige sync. ')
       + (state.db.deepAt ? `Grondige controle van alle collecties: wekelijks, laatst ${fmtDate(state.db.deepAt, true)}. ` : '')
       + (!ttSupported() ? 'Herlaad de extensie (versie 1.3.0) om ook TikTok te syncen. '
@@ -1008,7 +1049,7 @@ function updateSyncUi() {
       + (() => { const c = Object.values(state.db.posts).filter(needsSlides).length; return c ? ` ${c} carousels wachten nog op hun slides (40 per sync).` : ''; })()
       + (ttSupported() && !verGte(ext.version, '1.4.0') ? ' Herlaad de extensie (versie 1.4.0) voor TikTok-carousels.' : '')
       + (verGte(ext.version, '1.3.0') && !verGte(ext.version, '1.5.0') ? ' Herlaad de extensie (versie 1.5.0) voor een snellere sync.' : '')
-      + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.6.0') ? ' Herlaad de extensie (versie 1.6.0): die blijft niet meer hangen op TikTok.' : '')
+      + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.7.0') ? ' Herlaad de extensie (versie 1.7.0): die controleert je Instagram-account.' : '')
       + (() => {   // om te kunnen vergelijken met de Instagram-app
         const l = ((state.db.igSeq && Array.isArray(state.db.igSeq.top) && state.db.igSeq.top) || []).map(c => state.db.posts[c]).filter(Boolean);
         return l.length ? ` Nieuwste volgens Instagram: ${l.map(p => `@${p.owner || p.code}${p.hidden ? ' (verborgen in inspo)' : ''}`).join(', ')}.` : '';
@@ -1052,6 +1093,7 @@ async function runSync(opts = {}) {
   let sawIds = false;
   const unknownIds = new Map();   // id -> [posts]
   let order = 0, added = 0, made = 0, failedInRow = 0, batch = [], shown = 0;
+  let acctOk = false;   // account gecontroleerd; zonder controle niets weghalen
   let check = null, ttNote = '', igCollWhy = '', igCollBack = false;
   const skipped = [];
 
@@ -1192,6 +1234,7 @@ async function runSync(opts = {}) {
    let igError = null;
    if (doIg) try {
     times.step('Instagram: opgeslagen posts');
+    acctOk = await igAccount(opts.auto);
     // De saved-feed bepaalt de volgorde (zie feedDates). Helemaal lezen bij een grondige sync, en zolang dat nog niet gelukt is.
     const before = db.igSeq = db.igSeq || { t: 0, full: false, codes: [] };   // vast een lijst, zodat een import tijdens pagina 1 opvalt
     const rested = !before.tried || start - before.tried.t > 7 * 864e5;
@@ -1199,7 +1242,7 @@ async function runSync(opts = {}) {
     const seen = new Set(), cursors = new Set();
     let mine = db.igSeq, ended = false, loop = false, moved = false, top = before.top, up = before.up;
     await walk(async (maxId) => {
-      const r = await extCall('savedPage', { maxId });
+      const r = sameAcct(await extCall('savedPage', { maxId }));
       for (const m of r.items || []) seen.add(m.code);
       if (db.igSeq !== mine) moved = true;   // samengevoegd of geïmporteerd tijdens het lezen
       const cur = db.igSeq;
@@ -1235,7 +1278,7 @@ async function runSync(opts = {}) {
     const cached = db.igColls && Object.keys(db.igColls).length ? Object.entries(db.igColls).map(([id, name]) => ({ id, name, count: 0 })) : null;
     if (!sync.stop && (deep || !cached || db.igCollMiss || unknownIds.size || (!sawIds && newSaved))) {
       if (deep || !cached || db.igCollMiss || unknownIds.size) {
-        const r = await extCall('collections', {}, 120000);   // een venster openen, laden en doorscrollen
+        const r = sameAcct(await extCall('collections', {}, 120000));   // een venster openen, laden en doorscrollen
         collections = r.collections;
         if (!collections.length) {
           // Niets gelezen is geen bewijs dat er niets is: houd de bekende lijst en keur geen onbekende id's af.
@@ -1272,7 +1315,7 @@ async function runSync(opts = {}) {
       for (const c of collections) {
         if (sync.stop) break;
         await politePause();
-        try { await walk((maxId) => extCall('collectionPage', { id: c.id, maxId }), c.name, `collectie ${c.name}`); }
+        try { await walk(async (maxId) => sameAcct(await extCall('collectionPage', { id: c.id, maxId })), c.name, `collectie ${c.name}`); }
         catch (e) { if (e.code !== 'gone' && e.code !== 'http') throw e; }
       }
     }
@@ -1295,7 +1338,7 @@ async function runSync(opts = {}) {
         let full = false;
         try {
           await walk(async (maxId) => {
-            const r = await extCall('collectionPage', { id: c.id, maxId });
+            const r = sameAcct(await extCall('collectionPage', { id: c.id, maxId }));
             for (const m of r.items || []) seen.add(m.code);
             if (!r.next) full = true;
             return r;
@@ -1319,7 +1362,7 @@ async function runSync(opts = {}) {
           row.seen = g.seen.size;
           const extra = local.filter(p => !g.seen.has(p.code));
           // Alleen weghalen met een verse lijst: in de vorige kan een tweede collectie met dezelfde naam ontbreken.
-          if (!sync.stop && !igCollWhy && safeToRemove(extra.length, local.length, g.seen.size)) {
+          if (!sync.stop && !igCollWhy && acctOk && !db.igAcct.mixed && safeToRemove(extra.length, local.length, g.seen.size)) {
             extra.forEach(p => setColl(p, g.name, false));
             row.removed = extra.map(p => p.code);
             row.local -= extra.length;
@@ -4402,6 +4445,13 @@ function bind() {
   });
   $('#ySync').addEventListener('click', () => { $('#settings').close(); syncYouTube(); });
   $('#xSync').addEventListener('click', () => { $('#settings').close(); runSync(); });
+  $('#xAcct').addEventListener('click', () => {
+    const a = state.db.igAcct;
+    if (sync.running || !a || !a.id) return toast('Bij de volgende Instagram-sync vraagt inspo welk account erbij hoort.');
+    state.db.igAcct = { id: '', name: '', at: Date.now(), was: a.id, ...(a.mixed ? { mixed: 1 } : {}) };
+    markDirty(); updateSyncUi(); toast('Losgekoppeld. Bij de volgende Instagram-sync vraagt inspo welk account erbij hoort.');
+  });
+  $('#cStatus').addEventListener('click', (e) => { const b = e.target.closest('[data-restore]'); if (b && !sync.running) restoreRemoved(+b.dataset.restore); });
   $('#xFull').addEventListener('click', () => { if (sync.running) return; delete state.db.syncedAt; delete state.db.ttSyncedAt; delete state.db.deepAt; $('#settings').close(); runSync({ deep: true }); });
 
   // Instellingen
