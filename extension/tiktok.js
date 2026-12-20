@@ -63,7 +63,15 @@ function ttReadCollections() {
 function ttScrollStep() {
   window.scrollBy(0, Math.round(window.innerHeight * 0.8));
   const h = document.documentElement.scrollHeight || document.body.scrollHeight;
-  return { height: h, atEnd: window.innerHeight + window.scrollY >= h - 5 };
+  return { height: h, y: window.scrollY, atEnd: window.innerHeight + window.scrollY >= h - 5 };
+}
+
+/** Wat staat er in de weg? Een bedekt venster telt voor de browser als verborgen: dan laadt er niets. Ook voor Instagram. */
+function ttPageState() {
+  return {
+    hidden: document.visibilityState !== 'visible',
+    dialog: !!document.querySelector('[role="dialog"], [class*="captcha" i], [id*="captcha" i]'),
+  };
 }
 
 /** Een tab of subtab openen (Favorieten, Collecties). Eerst focus: zonder focus reageerde de subtab niet. */

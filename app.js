@@ -946,14 +946,16 @@ function collCheckHtml(check) {
   const bad = check.colls.filter(r => r.skipped || !r.ig || r.local !== r.ig || (r.extra && r.extra.length) || (r.removed && r.removed.length) || (r.seen != null && r.seen !== r.ig));
   // Rijen met src:'tt' komen van TikTok (syncTikTok), de rest van Instagram.
   const bron = check.colls.some(r => r.src === 'tt') ? 'Instagram en TikTok' : 'Instagram';
+  if (!check.colls.length) return esc(`Collecties niet gecontroleerd op ${when}: ${check.why || 'de lijst van collecties was leeg'}.`);
   const head = `Collecties gecontroleerd met ${bron} op ${when}${check.complete ? '' : ' (sync gestopt, niet alle collecties gezien)'}: `;
-  if (!bad.length) return esc(head + `alle ${check.colls.length} collecties kloppen.`);
+  const oud = check.why ? ` Gecontroleerd met de vorige lijst van collecties, want de nieuwe was niet te lezen: ${check.why}.` : '';
+  if (!bad.length) return esc(head + `alle ${check.colls.length} collecties kloppen.` + oud);
   const link = (code, src) => {
     const p = src === 'tt' ? state.db && state.db.posts['tt:' + code] : null;
     const href = src === 'tt' ? (p ? postUrl(p) : `https://www.tiktok.com/@/video/${encodeURIComponent(code)}`) : `https://www.instagram.com/p/${encodeURIComponent(code)}/`;
     return `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(code)}</a>`;
   };
-  return esc(head + `${bad.length} ${bad.length === 1 ? 'wijkt' : 'wijken'} af.`) + '<ul class="ccheck">' + bad.map((r) => {
+  return esc(head + `${bad.length} ${bad.length === 1 ? 'wijkt' : 'wijken'} af.` + oud) + '<ul class="ccheck">' + bad.map((r) => {
     const naam = r.src === 'tt' ? 'TikTok' : 'Instagram';
     if (r.skipped) return `<li><b>${esc(r.name)}</b>: ${naam} gaf deze collectie niet terug.</li>`;
     const parts = [`${naam} meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
@@ -993,6 +995,7 @@ function updateSyncUi() {
       + (() => { const c = Object.values(state.db.posts).filter(needsSlides).length; return c ? ` ${c} carousels wachten nog op hun slides (40 per sync).` : ''; })()
       + (ttSupported() && !verGte(ext.version, '1.4.0') ? ' Herlaad de extensie (versie 1.4.0) voor TikTok-carousels.' : '')
       + (verGte(ext.version, '1.3.0') && !verGte(ext.version, '1.5.0') ? ' Herlaad de extensie (versie 1.5.0) voor een snellere sync.' : '')
+      + (verGte(ext.version, '1.5.0') && !verGte(ext.version, '1.6.0') ? ' Herlaad de extensie (versie 1.6.0): die blijft niet meer hangen op TikTok.' : '')
       + (sync.lastError ? ` Laatste fout: ${sync.lastError}` : '');
   }
 }
@@ -1032,7 +1035,7 @@ async function runSync(opts = {}) {
   let sawIds = false;
   const unknownIds = new Map();   // id -> [posts]
   let order = 0, added = 0, made = 0, failedInRow = 0, batch = [], shown = 0;
-  let check = null, ttNote = '';
+  let check = null, ttNote = '', igCollWhy = '', igCollBack = false;
   const skipped = [];
 
   const imgName = (f) => f.path.slice(7, -4);
@@ -1208,10 +1211,30 @@ async function runSync(opts = {}) {
     // tenzij de saved-feed een onbekende collectie noemt.
     let collections = null;
     const cached = db.igColls && Object.keys(db.igColls).length ? Object.entries(db.igColls).map(([id, name]) => ({ id, name, count: 0 })) : null;
-    if (!sync.stop && (deep || !cached || unknownIds.size || (!sawIds && newSaved))) {
-      if (deep || !cached || unknownIds.size) {
-        collections = (await extCall('collections')).collections;
-        db.igColls = Object.fromEntries(collections.map(c => [String(c.id), c.name]));
+    if (!sync.stop && (deep || !cached || db.igCollMiss || unknownIds.size || (!sawIds && newSaved))) {
+      if (deep || !cached || db.igCollMiss || unknownIds.size) {
+        const r = await extCall('collections', {}, 120000);   // een venster openen, laden en doorscrollen
+        collections = r.collections;
+        if (!collections.length) {
+          // Niets gelezen is geen bewijs dat er niets is: houd de bekende lijst en keur geen onbekende id's af.
+          db.igCollMiss = 1;
+          igCollWhy = r.why || 'Instagram toonde je collecties niet';
+          collections = cached || [];
+          unknownIds.clear();
+        } else if (r.partial) {
+          // Half gelezen: alleen aanvullen. Verderop niets weghalen en geen onbekende id's afkeuren.
+          db.igCollMiss = 1;
+          igCollWhy = r.why || 'de lijst was niet helemaal gelezen';
+          db.igColls = { ...(db.igColls || {}), ...Object.fromEntries(collections.map(c => [String(c.id), c.name])) };
+          const got = new Set(collections.map(c => String(c.id)));
+          collections = [...collections, ...(cached || []).filter(c => !got.has(c.id))];
+          for (const id of [...unknownIds.keys()]) if (!db.igColls[id]) unknownIds.delete(id);
+        } else {
+          if ((db.igColls && !cached) || db.igCollMiss) igCollBack = true;   // de lijst was een tijd leeg: koppelingen kunnen gemist zijn
+          delete db.igCollMiss;
+          if (igCollBack) db.deepAt = 0;   // meteen vastleggen, ook als deze sync straks stopt
+          db.igColls = Object.fromEntries(collections.map(c => [String(c.id), c.name]));
+        }
         for (const c of collections) if (!db.collections.includes(c.name)) db.collections.push(c.name);
         for (const [id, posts] of unknownIds) {
           const name = db.igColls[id];
@@ -1273,7 +1296,8 @@ async function runSync(opts = {}) {
         if (g.full) {
           row.seen = g.seen.size;
           const extra = local.filter(p => !g.seen.has(p.code));
-          if (!sync.stop && safeToRemove(extra.length, local.length, g.seen.size)) {
+          // Alleen weghalen met een verse lijst: in de vorige kan een tweede collectie met dezelfde naam ontbreken.
+          if (!sync.stop && !igCollWhy && safeToRemove(extra.length, local.length, g.seen.size)) {
             extra.forEach(p => setColl(p, g.name, false));
             row.removed = extra.map(p => p.code);
             row.local -= extra.length;
@@ -1283,6 +1307,7 @@ async function runSync(opts = {}) {
         check.colls.push(row);
       }
       check.complete = !sync.stop;
+      if (igCollWhy) check.why = igCollWhy;
     }
     times.step('Instagram: losse posts');
     // Posts die niet (meer) in je saved-feed staan: los opvragen, maximaal 120 per sync.
@@ -1350,7 +1375,7 @@ async function runSync(opts = {}) {
       throw Object.assign(new Error(['instagram: ' + igError.message, ttNote].filter(Boolean).join(' ')), { code: igError.code });
     }
     if (ttNote) sync.lastError = ttNote;
-    if (!sync.stop && doIg) { db.syncedAt = Date.now(); delete db.syncStartedAt; if (deep) db.deepAt = db.syncedAt; }
+    if (!sync.stop && doIg) { db.syncedAt = Date.now(); delete db.syncStartedAt; if (deep) db.deepAt = db.syncedAt; else if (igCollBack) db.deepAt = 0; }
     markDirty();
     const left = missingThumbs();
     toast(sync.stop
@@ -3342,9 +3367,10 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
   times.step('TikTok: lijst van collecties');
   // Toont TikTok het collectie-overzicht niet, dan toch de favorieten (eerder stopte dan de hele TikTok-sync).
   // Extensie ≥ 1.5.0 geeft collectionsError; een oudere gooit een fout, dan het profiel van de vorige keer.
-  let profile, collections;
+  let profile, collections, collsPartial = false;
   try {
     const r = await extCall('ttCollections', {}, TT_LONG);
+    collsPartial = !!r.partial;
     profile = r.profile; collections = r.collectionsError ? null : r.collections;
     if (r.collectionsError) sync.ttCollNote = 'tiktok-collecties niet gelezen: ' + r.collectionsError;
   } catch (e) {
@@ -3385,11 +3411,17 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
   progress(-1, 'tiktok-favorieten');
   // Ook helemaal doorlopen zolang van eerder gesyncte posts niet bekend is of het een fotopost is (extensie < 1.4.0).
   const missing = ttPosts().some(p => p.ttSeen && ((!p.thumb && !p.hidden && !p.gone) || !p.ttk));
-  const known = incremental && !missing ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
+  // ttPartial: de vorige keer niet alles gelezen. Dan niet stoppen bij bekende posts, want daaronder kan nog nieuw staan.
+  const known = incremental && !missing && !db.ttPartial ? ttPosts().filter(p => p.thumb || p.hidden).map(p => p.vid) : [];
   const fav = await extCall('ttList', { url: profile + '?tab=favorites', known }, TT_LONG);
   const favOk = fav.complete || fav.reason === 'known';
+  if (!favOk) db.ttPartial = 1;
+  // Niets gelezen terwijl er wel favorieten waren: de rest heeft dan ook geen zin.
+  if (!fav.tiles.length && (!favOk || ttPosts().some(p => p.ttSeen))) throw new Error(`favorieten niet gelezen: ${fav.why || 'TikTok toonde niets'}.`);
   for (const t of fav.tiles) { if (sync.stop) return { added }; await take(t, null); }
   await drain();
+  if (fav.reason === 'hidden') throw new Error(`favorieten niet helemaal gelezen (${fav.tiles.length} gezien): ${fav.why}.`);
+  if (favOk) delete db.ttPartial;   // pas als alles ook verwerkt is
   // Favorieten helemaal gelezen: wat niet langs kwam is geen favoriet meer; niet elke sync opnieuw alles doorlopen.
   if (fav.complete) for (const p of ttPosts()) if (p.ttSeen && !p.ttk) p.ttk = 1;
 
@@ -3402,6 +3434,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
     byName.set(c.name, g);
   }
   const rows = [];
+  let blind = 0;
   for (const g of byName.values()) {
     if (sync.stop) break;
     if (!db.collections.includes(g.name)) db.collections.push(g.name);
@@ -3422,6 +3455,9 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
         const url = c.url || `${profile}/collection/${encodeURIComponent(c.name)}-${c.id}`;
         const r = await extCall('ttList', known ? { url, known } : { url }, TT_LONG);
         complete = complete && r.complete;
+        // Twee keer vastgelopen of drie keer achter elkaar leeg: dan lukt de rest ook niet, en elke poging kost een minuut.
+        blind = !r.tiles.length && (r.reason === 'stuck' || c.count > 0) ? blind + (r.reason === 'stuck' ? 1.5 : 1) : 0;
+        if (blind >= 3) throw new Error(`collecties niet gelezen: ${r.why || 'TikTok toonde niets'}.`);
         for (const t of r.tiles) { if (sync.stop) break; seen.add('tt:' + t.vid); await take(t, g.name); }
         await drain();
       }
@@ -3430,7 +3466,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
     // Snelle check vond iets nieuws, maar het aantal klopt nu niet meer: er is ook iets uit. Dan alsnog helemaal lezen.
     if (known && !complete && !sync.stop && mine().length !== g.count) await readAll(null);
     const row = { name: g.name, src: 'tt', ig: g.count, local: mine().length };
-    if (complete && !sync.stop) {
+    if (complete && !collsPartial && !sync.stop) {   // lijst half gelezen: een tweede collectie met deze naam kan ontbreken
       row.seen = seen.size;
       const extra = mine().filter(p => !seen.has(p.code));
       if (safeToRemove(extra.length, row.local, seen.size)) {
@@ -3456,13 +3492,13 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
       const r = await extCall('ttPhotos', { url: `https://www.tiktok.com/@${p.owner}/photo/${p.vid}` }, TT_LONG);
       if (!(await makeSlides(p, r.images || []))) photoFail++;
     } catch (e) {
-      if (e.limit || e.upload || e.code === 'closed' || e.code === 'login') throw e;
+      if (e.limit || e.upload || ['hidden', 'stuck'].includes(e.code) || e.code === 'closed' || e.code === 'login') throw e;
       photoFail++;
     }
   }
   if (photoFail) sync.ttPhotoNote = `${photoFail} tiktok-fotoposts zonder slides`;
   // Niet tot het einde van de favorieten gekomen: niet als klaar markeren, dan loopt de volgende sync alles door.
-  if (!favOk) throw new Error(`favorieten niet helemaal gelezen (${fav.tiles.length} gezien); de volgende sync probeert het opnieuw.`);
+  if (!favOk) throw new Error(`favorieten niet helemaal gelezen (${fav.tiles.length} gezien${fav.why ? ', ' + fav.why : ''}); de volgende sync probeert het opnieuw.`);
   db.ttSyncedAt = Date.now();
   return { added };
 }

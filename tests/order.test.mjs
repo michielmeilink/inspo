@@ -119,7 +119,7 @@ export async function run() {
         ['A', 'B', 'C', 'D'].forEach((c, i) => H.mk(c, i + 1));
         H.feed(['A', 'B'], ['C'], ['D', 'E']);
         const a = await H.sync(), b = await H.sync(); state.db.deepAt = 1; H.mk('F', 9, { collections: [] });
-        __mock.collections = async () => ({ collections: [] });
+        __mock.collections = async () => ({ collections: [] }); state.db.igColls = {};   // geen collecties: alleen de feed telt
         const c = await H.sync();
         return { a, b, c, list: H.list().slice(0, 5) };
       });

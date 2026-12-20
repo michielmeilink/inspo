@@ -7,7 +7,7 @@ import { launch, test, eq, ok } from './lib.mjs';
 const read = (f) => readFileSync(new URL('../extension/' + f, import.meta.url), 'utf8');
 
 // Een nagebootste TikTok-pagina. n video's per lijst, 12 tegels per "pagina", covers pas na in beeld komen.
-function fakeTikTok({ url, loggedIn = true, favs = 40, colls = [], collVids = {} }) {
+function fakeTikTok({ url, loggedIn = true, favs = 40, colls = [], collVids = {}, covered = false, locked = false, hang = 0, coverAtEnd = false }) {
   const u = new URL(url);
   const nav = loggedIn ? '<a data-e2e="nav-profile" href="/@me">Profiel</a>' : '<a data-e2e="nav-profile" href="/profile">Profiel</a><button data-e2e="top-login-button">Inloggen</button>';
   const cm = u.pathname.match(/\/collection\/.*-(\d+)$/);
@@ -15,29 +15,37 @@ function fakeTikTok({ url, loggedIn = true, favs = 40, colls = [], collVids = {}
   const kind = cm ? 'collection' : 'favorites';
   return `<!doctype html><meta charset="utf-8"><body style="margin:0">${nav}<div id="root"></div>
 <script>
+// covered: venster bedekt, dus onzichtbaar en niets laadt tot het naar voren komt. locked: een melding blokkeert het scrollen.
+const COVERED=${JSON.stringify(covered)};
+Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>COVERED&&!window.__front?'hidden':'visible'});
+if(${JSON.stringify(locked)}){document.documentElement.style.overflow='hidden';window.scrollBy=()=>{};}
 const LIST=${JSON.stringify(list)}, COLLS=${JSON.stringify(colls)}, KIND=${JSON.stringify(kind)}, PROFILE=${JSON.stringify(u.pathname === '/@me')};
 const root=document.getElementById('root');
 let shown=0;
 function tile(v,i){return '<div style="height:400px" data-e2e="'+KIND+'-item"><a href="https://www.tiktok.com/@acc'+(i%3)+'/video/'+v+'"><picture><img alt="cap '+v+'  gemaakt door x" src="data:image/gif;base64,R0lGOD" data-real="https://p16.tiktokcdn-eu.com/c/'+v+'~tplv-tiktokx-origin.image?x-expires=1"></picture></a></div>';}
 const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const im=e.target;im.src=im.dataset.real;io.unobserve(im);}}));
-function more(){const box=document.getElementById('list');if(!box)return;const add=LIST.slice(shown,shown+12);add.forEach((v,j)=>box.insertAdjacentHTML('beforeend',tile(v,shown+j)));shown+=add.length;box.querySelectorAll('img[data-real]').forEach(im=>{if(im.src.startsWith('data:'))io.observe(im);});}
+let halt=false;
+if(${coverAtEnd})Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>halt&&!window.__front?'hidden':'visible'});
+function more(){if(${coverAtEnd}&&shown>=24&&!window.__front){halt=true;setTimeout(more,200);return;}const box=document.getElementById('list');if(!box)return;const add=LIST.slice(shown,shown+12);add.forEach((v,j)=>box.insertAdjacentHTML('beforeend',tile(v,shown+j)));shown+=add.length;box.querySelectorAll('img[data-real]').forEach(im=>{if(im.src.startsWith('data:'))io.observe(im);});}
 function showFavs(){root.innerHTML='<button data-e2e="sub-tab-posts">Berichten</button><button data-e2e="sub-tab-collections">Collecties</button><div id="list" data-e2e="favorites-item-list"></div>';shown=0;more();
   document.querySelector('[data-e2e="sub-tab-collections"]').onclick=()=>{root.innerHTML='<div data-e2e="collection-item-list">'+COLLS.map(c=>'<div style="height:300px" data-e2e="collection-item"><a href="https://www.tiktok.com/@me/collection/'+encodeURIComponent(c.name)+'-'+c.id+'"><p>'+c.name+'</p><p>'+c.count+(c.count===1?' video':" video's")+'</p></a></div>').join('')+'</div>';};}
 if (KIND==='collection'){root.innerHTML='<div id="list" data-e2e="collection-item-list"></div>';more();}
-else if (PROFILE){root.innerHTML='<button data-e2e="favorites-tab">Favorieten</button>';document.querySelector('[data-e2e="favorites-tab"]').onclick=()=>setTimeout(showFavs,300);}
+else if (PROFILE){root.innerHTML='<button data-e2e="favorites-tab">Favorieten</button>';document.querySelector('[data-e2e="favorites-tab"]').onclick=()=>{const go=()=>document.visibilityState==='visible'?showFavs():setTimeout(go,100);setTimeout(go,300);};}
 addEventListener('scroll',()=>{if(innerHeight+scrollY>=document.documentElement.scrollHeight-50)setTimeout(more,150);});
 </script>`;
 }
 
 // Nagebootste Instagram: home met profiellink, "Opgeslagen" met een gevirtualiseerde lijst collecties
 // (alleen de kaarten rond het scherm staan in de DOM, zoals op de echte pagina).
-function fakeInstagram({ url, igColls = [], igLoggedIn = true }) {
+function fakeInstagram({ url, igColls = [], igLoggedIn = true, igEmpty = false, igCovered = false }) {
   const u = new URL(url);
   if (!igLoggedIn) return '<!doctype html><body><form id="loginForm"><input name="username"></form></body>';
   const nav = '<a href="/testuser/"><img alt="Profielfoto van testuser"></a><a href="/someone/"><img alt="story"></a>';
+  if (igEmpty) igColls = [];
   if (!/\/saved\/$/.test(u.pathname)) return `<!doctype html><body>${nav}</body>`;
   return `<!doctype html><meta charset="utf-8"><body style="margin:0">${nav}<a href="/testuser/saved/all-posts/">Alle berichten</a><a href="/testuser/saved/audio/">Audio</a><div id="list"></div>
 <script>
+if(${igCovered})Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});
 const C=${JSON.stringify(igColls)}, H=300;
 const list=document.getElementById('list'); list.style.height=(C.length*H)+'px'; list.style.position='relative';
 function draw(){const a=Math.max(0,Math.floor(scrollY/H)-2), b=Math.min(C.length,Math.ceil((scrollY+innerHeight)/H)+2);
@@ -49,7 +57,7 @@ draw(); addEventListener('scroll',draw);
 // Nagebootste chrome-API rond één Playwright-pagina.
 function fakeChrome(page, site) {
   const listeners = new Set();
-  const calls = { windows: 0, removed: 0, fetched: [] };
+  const calls = { windows: 0, removed: 0, front: 0, scrolls: 0, fetched: [] };
   const tab = { id: 7, url: '' };
   const load = async (url) => {
     tab.url = url;
@@ -67,6 +75,7 @@ function fakeChrome(page, site) {
     },
     windows: {
       create: async ({ url }) => { calls.windows++; calls.removed = 0; await load(url); return { id: 99, tabs: [tab] }; },
+      update: async () => { calls.front++; if (!site.stuck) await page.evaluate(() => { window.__front = true; }); return {}; },
       remove: async () => { calls.removed++; },
     },
     scripting: {
@@ -76,6 +85,7 @@ function fakeChrome(page, site) {
           if (!site.igPage) throw new Error('MAIN-wereld is niet toegestaan op TikTok');
           return [{ result: site.igPage }];
         }
+        if (site.hang && func.name === 'ttScrollStep' && ++calls.scrolls > site.hang) return new Promise(() => {});   // bevroren tabblad
         const result = await page.evaluate(`(${func.toString()})(...${JSON.stringify(args)})`);
         return [{ result }];
       },
@@ -91,6 +101,7 @@ async function loadBackground(page, site) {
   ctx.importScripts = (...files) => files.forEach(f => vm.runInContext(read(f), ctx, { filename: f }));
   vm.createContext(ctx);
   vm.runInContext(read('background.js'), ctx, { filename: 'background.js' });
+  if (site.hang) { const real = ctx.inTime; ctx.inTime = (p) => real(p, 1500); }   // sneller dan echt (30 s)
   ctx.ttPause = () => new Promise(r => setTimeout(r, 250));   // sneller dan echt (1,2–2,5 s), trager dan het laden in de nep-pagina
   return { h: vm.runInContext('handlers', ctx), calls, tab };
 }
@@ -103,9 +114,9 @@ export async function run() {
   };
   try {
     console.log('background.js — TikTok-commando\'s');
-    await test('manifest: versie 1.5.0, TikTok-hosts, tiktok.js aanwezig', async () => {
+    await test('manifest: versie 1.6.0, TikTok-hosts, tiktok.js aanwezig', async () => {
       const m = JSON.parse(read('manifest.json'));
-      eq(m.version, '1.5.0');
+      eq(m.version, '1.6.0');
       for (const h of ['https://www.tiktok.com/*', 'https://*.tiktokcdn.com/*', 'https://*.tiktokcdn-eu.com/*', 'https://*.tiktokcdn-us.com/*'])
         ok(m.host_permissions.includes(h), 'mist ' + h);
       ok(m.permissions.includes('scripting') && m.permissions.includes('tabs'));
@@ -115,7 +126,7 @@ export async function run() {
       const { h, calls } = await fresh({ colls });
       const r = await h.ttCollections({});
       eq(r.profile, 'https://www.tiktok.com/@me');
-      eq(r.collections.length, 34);
+      eq(r.collections.length, 34); eq(r.partial, false, 'helemaal gelezen');
       eq(r.collections[3], { id: '7300000000000000003', name: 'C3', count: 4, url: 'https://www.tiktok.com/@me/collection/C3-7300000000000000003' });
       eq(calls.windows, 1, 'eigen venster');
     });
@@ -167,6 +178,36 @@ export async function run() {
       const known = Array.from({ length: 60 }, (_, i) => String(7700000000000000000n + BigInt(i)));
       eq((await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites', known })).reason, 'known');
     });
+    await test('TikTok-venster bedekt: naar voren gehaald, daarna gewoon gelezen', async () => {
+      const { h, calls } = await fresh({ favs: 30, covered: true });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' });
+      eq([r.tiles.length, r.complete], [30, true]); ok(calls.front >= 1 && calls.front <= 2, 'naar voren: ' + calls.front);
+    });
+    await test('TikTok-venster blijft bedekt: snel stoppen met duidelijke reden', async () => {
+      const { h, calls } = await fresh({ favs: 30, covered: true, stuck: true });
+      const t = Date.now(); let err = null;
+      try { await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' }); } catch (e) { err = e; }
+      eq(err && err.code, 'hidden'); ok(/venster/.test(err.message)); ok(Date.now() - t < 15000, 'duurde ' + (Date.now() - t)); ok(calls.front <= 2);
+    });
+    await test('pagina schuift niet mee: stopt, geeft terug wat er staat en zegt waarom', async () => {
+      const { h } = await fresh({ favs: 60, locked: true });
+      const r = await Promise.race([h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' }), new Promise(x => setTimeout(x, 15000, 'hangt'))]);
+      eq([r.tiles && r.tiles.length, r.complete, r.reason], [12, false, 'stuck']); ok(/schuift niet/.test(r.why), r.why);
+    });
+    await test('venster raakt onderaan bedekt: na naar voren halen opnieuw kijken voor "klaar"', async () => {
+      const { h, page, calls } = await fresh({ favs: 40, coverAtEnd: true });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' });
+      eq([r.tiles.length, r.complete], [40, true]); eq(calls.front, 1);
+    });
+    await test('tabblad bevriest halverwege: wat al gelezen is gaat mee', async () => {
+      const { h } = await fresh({ favs: 60, hang: 6 });
+      const r = await h.ttList({ url: 'https://www.tiktok.com/@me?tab=favorites' });
+      ok(r.tiles.length >= 12, 'tegels: ' + r.tiles.length); eq([r.complete, r.reason], [false, 'stuck']); ok(/reageert niet/.test(r.why), r.why);
+    });
+    await test('collections: venster blijft bedekt → snel klaar, met reden', async () => {
+      const { h, calls } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igEmpty: true, igCovered: true, stuck: true });
+      const r = await h.collections({}); ok(/bedekt/.test(r.why), r.why); ok(calls.front <= 2); eq(calls.removed, 1);
+    });
     await test('venster tijdens de sync gesloten: foutcode closed, geen nieuw venster', async () => {
       const { h, calls } = await fresh({ favs: 40 });
       await h.ttCollections({}).catch(() => {});
@@ -193,11 +234,15 @@ export async function run() {
       const igColls = Array.from({ length: 30 }, (_, i) => ({ id: '178000000000000' + String(i).padStart(2, '0'), slug: 'c-' + i, name: i === 3 ? 'Video inspiratie' : 'C ' + i }));
       const { h, calls } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igColls });
       const r = await h.collections({});
-      eq(r.collections.length, 30);
+      eq(r.collections.length, 30); ok(!r.partial, 'helemaal gelezen');
       eq(r.collections[3], { id: '17800000000000003', name: 'Video inspiratie', count: 0 });
       ok(!r.collections.some(c => /audio|alle/i.test(c.name)), 'geen Audio of Alle berichten');
       eq(calls.windows, 1, 'eigen venster');
       eq(calls.removed, 1, 'venster weer dicht');
+    });
+    await test('collections: lege "Opgeslagen"-pagina geeft een reden mee', async () => {
+      const { h } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igEmpty: true });
+      const r = await h.collections({}); eq(r.collections, []); ok(r.why, 'reden');
     });
     await test('collections: "Opgeslagen"-pagina uitgelogd → foutcode login', async () => {
       const { h } = await fresh({ igPage: { status: 404, text: '<!doctype html><html></html>' }, igLoggedIn: false });

@@ -1,6 +1,6 @@
 // inspo sync — praat met instagram.com in jouw eigen, ingelogde browsersessie.
 'use strict';
-importScripts('tiktok.js');   // ttReadTiles, ttReadCollections, ttScrollStep, ttClick, ttProfile, ttLoggedOut
+importScripts('tiktok.js');   // ttReadTiles, ttReadCollections, ttScrollStep, ttClick, ttProfile, ttLoggedOut, ttPageState
 importScripts('igpage.js');   // igUsername, igReadCollections, igLoggedOut
 
 const APP_ID = '936619743392459';   // het app-id dat instagram.com zelf gebruikt voor zijn web-API
@@ -50,7 +50,7 @@ async function igTabId() {
 
 async function inTab(path) {
   const tabId = await igTabId();
-  const [{ result }] = await chrome.scripting.executeScript({
+  const [{ result }] = await inTime(chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
     args: [path, HEADERS],
@@ -58,7 +58,7 @@ async function inTab(path) {
       const r = await fetch(p, { credentials: 'include', headers });
       return { status: r.status, text: await r.text() };
     },
-  });
+  }));
   return result;
 }
 
@@ -129,6 +129,25 @@ const TT = 'https://www.tiktok.com';
 let ttWin = null;      // { windowId, tabId }
 let ttClosed = false;  // venster door de gebruiker gesloten tijdens deze sync: niet stilletjes een nieuw openen
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Geeft Chrome na een halve minuut geen antwoord uit de pagina (bevroren tabblad), dan niet eeuwig wachten.
+function inTime(p, ms = 30000) {
+  let t;
+  return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(fail('De pagina in het sync-venster reageert niet.', 'stuck')), ms); })]).finally(() => clearTimeout(t));
+}
+// Een venster dat helemaal bedekt is, laadt niets. Dan halen we het naar voren, hooguit twee keer per platform.
+let fronts = 0;
+const HIDDEN_MSG = 'het sync-venster is bedekt of geminimaliseerd en laadt daardoor niets. Laat het tijdens de sync zichtbaar staan';
+async function ensureVisible(windowId, state) {
+  for (let moved = false; ; moved = true) {
+    if (!(await state()).hidden) return moved ? 'weer' : true;   // 'weer' = was bedekt, nu weer zichtbaar
+    if (fronts >= 2) return false;
+    fronts++;
+    await chrome.windows.update(windowId, { focused: true, state: 'normal' });
+    await sleep(1000);
+  }
+}
+const ttVisible = () => ensureVisible(ttWin.windowId, () => ttRun(ttPageState));
+async function ttNeedVisible() { if (!(await ttVisible())) throw fail(HIDDEN_MSG, 'hidden'); }
 function ttPause() { return sleep(1200 + Math.random() * 1300); }
 
 async function ttTab(create = false) {
@@ -141,13 +160,14 @@ async function ttTab(create = false) {
 }
 async function ttRun(func, ...args) {
   const tabId = await ttTab();
-  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args });
+  const [{ result }] = await inTime(chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args }));
   return result;
 }
 async function ttGo(url) {
   const tabId = await ttTab(true);
   await chrome.tabs.update(tabId, { url });
   await waitLoaded(tabId);
+  await ttNeedVisible();
 }
 // Wacht tot test() iets oplevert, hooguit ms milliseconden.
 async function ttWait(test, ms) {
@@ -180,10 +200,18 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
   const first = await ttWait(async () => { const r = await ttRun(ttReadTiles); return r.tiles.length ? r : null; }, wait);
   if (!first && await ttRun(ttLoggedOut)) throw ttLoginError();
   const knownSet = new Set(known), map = new Map();
-  // reason: 'end' (onderkant bereikt), 'known' (12 bekende op rij), 'max', of 'cap' (vangnet, ~1 uur scrollen).
+  // reason: 'end' (onderkant bereikt), 'known' (12 bekende op rij), 'max', 'cap' (vangnet: 15 minuten, het dashboard wacht er 20),
+  // 'hidden' (venster bedekt) of 'stuck' (geen voortgang; why zegt wat er aan de hand is). Wat al gelezen is, gaat altijd mee.
+  // Tot 1.6.0 bleef dit doorscrollen als de pagina niet meeschoof: 20 minuten wachten en dan alles kwijt (20 dec 2026).
   // Einde = 4 rondes op rij onderaan, zonder nieuwe tegels en zonder groei; zo krijgt een trage volgende pagina tijd.
-  let run = 0, still = 0, lastH = -1;
-  for (let round = 0; round < 2000; round++) {
+  let run = 0, still = 0, lastH = -1, lastY = -1, fixed = 0, idle = 0;
+  const until = Date.now() + 15 * 60e3;
+  const stuck = async (why) => {
+    const dialog = await ttRun(ttPageState).then((s) => s.dialog, () => false);
+    return { tiles: [...map.values()], complete: false, reason: 'stuck', why: why + (dialog ? ' (er staat een melding of controle open in het venster)' : '') };
+  };
+  try {
+  for (let round = 0; round < 2000 && Date.now() < until; round++) {
     const r = round === 0 && first ? first : await ttRun(ttReadTiles);
     const before = map.size;
     for (const t of r.tiles) {
@@ -193,16 +221,28 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
       run = knownSet.has(t.vid) ? run + 1 : 0;
     }
     const tiles = [...map.values()];
+    idle = map.size > before ? 0 : idle + 1;
     if (map.size > before) still = 0;
+    // Bedekt geweest: onderaan zonder nieuwe tegels bewijst dan niets, dus opnieuw tellen.
+    const visible = await ttVisible();
+    if (!visible) return { tiles, complete: false, reason: 'hidden', why: HIDDEN_MSG };
+    if (visible === 'weer') { still = fixed = idle = 0; }
     if (still >= 4) return { tiles, complete: true, reason: 'end' };
     if (max && tiles.length >= max) return { tiles, complete: false, reason: 'max' };
     if (knownSet.size && run >= 12) return { tiles, complete: false, reason: 'known' };
     const s = await ttRun(ttScrollStep);
     still = s.atEnd && s.height === lastH ? still + 1 : 0;
-    lastH = s.height;
+    fixed = !s.atEnd && s.y === lastY ? fixed + 1 : 0;
+    lastH = s.height; lastY = s.y;
+    if (fixed >= 5) return stuck('de pagina schuift niet mee');
+    if (idle >= 20) return stuck('TikTok laadt geen nieuwe video\'s meer');
     await ttPause();
   }
-  return { tiles: [...map.values()], complete: false, reason: 'cap' };
+  return { tiles: [...map.values()], complete: false, reason: 'cap', why: 'het lezen duurde te lang' };
+  } catch (e) {
+    if (e.code !== 'stuck') throw e;   // gesloten of uitgelogd: gewoon melden
+    return { tiles: [...map.values()], complete: false, reason: 'stuck', why: e.message.replace(/\.$/, '') };
+  }
 }
 
 // Je collecties van je eigen "Opgeslagen"-pagina, in een eigen klein, niet-gefocust venster: de lijst is
@@ -210,7 +250,8 @@ async function ttCollect({ url, known = [], max = 0, wait = 20000 }) {
 async function igCollectionsFromPage() {
   const w = await chrome.windows.create({ url: IG + '/', focused: false, type: 'normal', width: 760, height: 900 });
   const tabId = w.tabs[0].id;
-  const run = async (func, ...args) => (await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args }))[0].result;
+  const run = async (func, ...args) => (await inTime(chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func, args })))[0].result;
+  fronts = 0;   // hooguit twee keer naar voren per venster
   try {
     await waitLoaded(tabId);
     const user = await ttWait(() => run(igUsername), 15000);
@@ -220,17 +261,25 @@ async function igCollectionsFromPage() {
     }
     await chrome.tabs.update(tabId, { url: `${IG}/${user}/saved/` });
     await waitLoaded(tabId);
+    const visible = await ensureVisible(w.id, () => run(ttPageState));
+    if (!visible) return { collections: [], why: HIDDEN_MSG };
     await ttWait(async () => (await run(igReadCollections, user)).length > 0, 15000);
+    const until = Date.now() + 45000;   // het dashboard wacht 120 s
     const map = new Map();
     let still = 0;
-    for (let round = 0; round < 300 && still < 4; round++) {
+    for (let round = 0; round < 300 && still < 4 && Date.now() < until; round++) {
       const before = map.size;
       for (const c of await run(igReadCollections, user)) if (!map.has(c.id)) map.set(c.id, c);
       const s = await run(ttScrollStep);
       still = s.atEnd && map.size === before ? still + 1 : 0;
       await sleep(900);
     }
-    return [...map.values()];
+    const collections = [...map.values()];
+    // Tijd op of tussendoor bedekt: misschien niet alles. Het dashboard haalt dan niets weg.
+    const open = (await ensureVisible(w.id, () => run(ttPageState))) === true;
+    if (collections.length && (still < 4 || !open)) return { collections, partial: true, why: open ? 'de lijst was niet op tijd helemaal gelezen' : HIDDEN_MSG };
+    const why = collections.length ? '' : 'er staan geen collecties op je Opgeslagen-pagina, of Instagram heeft die pagina veranderd';
+    return { collections, why };
   } finally {
     chrome.windows.remove(w.id).catch(() => {});
   }
@@ -257,7 +306,7 @@ const handlers = {
     // Het oude lijst-adres gaf op 2 dec 2026 een 404, ook ingelogd. Dan lezen we je "Opgeslagen"-pagina.
     try { return await collectionsApi(); }
     catch (e) { if (e.code !== 'gone' && e.code !== 'http') throw e; }
-    return { collections: await igCollectionsFromPage(), fromPage: true };
+    return { ...(await igCollectionsFromPage()), fromPage: true };
   },
 
   async collectionsApiOnly() {
@@ -283,7 +332,7 @@ const handlers = {
   },
 
   async ttCollections() {
-    ttClosed = false;   // begin van een nieuwe sync
+    ttClosed = false; fronts = 0;   // begin van een nieuwe sync
     await ttTab(true);
     const profile = await ttWait(() => ttRun(ttProfile), 15000);
     if (!profile) throw ttLoginError();
@@ -296,15 +345,18 @@ const handlers = {
     }
     // Geen collecties te zien: toch de favorieten laten syncen (het dashboard meldt het).
     if (!n) return { profile, collections: [], collectionsError: 'TikTok toont je collecties niet.' };
-    let last = -1, same = 0;
-    for (let i = 0; i < 40 && same < 3; i++) {
-      await ttRun(ttScrollStep);
+    let last = -1, same = 0, atEnd = false, covered = false, y = -1, fixed = 0;
+    for (let i = 0; i < 60 && same < 3 && fixed < 5; i++) {
+      if ((await ttVisible()) !== true) { covered = true; same = 0; }
+      const s = await ttRun(ttScrollStep);
+      atEnd = s.atEnd; fixed = !atEnd && s.y === y ? fixed + 1 : 0; y = s.y;
       await ttPause();
       const c = (await ttRun(ttReadCollections)).length;
-      same = c === last ? same + 1 : 0;
+      same = atEnd && c === last ? same + 1 : 0;   // pas onderaan is 'niets nieuws' ook echt het einde
       last = c;
     }
-    return { profile, collections: await ttRun(ttReadCollections) };
+    const open = (await ttVisible()) === true;
+    return { profile, collections: await ttRun(ttReadCollections), partial: same < 3 || !atEnd || !open || (covered && fronts >= 2) };
   },
 
   async ttList(args) { return ttCollect(args || {}); },
@@ -319,7 +371,7 @@ const handlers = {
   },
 
   async ttClose() {
-    ttClosed = false;
+    ttClosed = false; fronts = 0;
     if (ttWin) { const w = ttWin; ttWin = null; try { await chrome.windows.remove(w.windowId); } catch {} }
     return {};
   },
@@ -338,7 +390,7 @@ const handlers = {
     if (!res) {
       const tabId = isTt ? await ttTab().catch(() => null) : await igTabId();
       if (!tabId) throw fail(`Download mislukt (${status})`, 'http');
-      const [{ result }] = await chrome.scripting.executeScript({
+      const [{ result }] = await inTime(chrome.scripting.executeScript({
         target: { tabId }, world: isTt ? 'ISOLATED' : 'MAIN', args: [url],
         func: async (u) => {
           try {
@@ -350,7 +402,7 @@ const handlers = {
             return { b64: btoa(s), mime: r.headers.get('content-type') || 'image/jpeg' };
           } catch (e) { return { status: String(e.message || e) }; }
         },
-      });
+      }));
       if (result && result.b64) return { b64: result.b64, mime: result.mime };
       throw fail(`Download mislukt (${status}${result && result.status ? ', via tab: ' + result.status : ''})`, 'http');
     }

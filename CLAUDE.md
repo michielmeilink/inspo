@@ -128,6 +128,9 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - **Extensie-commando's**:
     - `ttCollections` → `{profile, collections}`;
     - `ttList({url, known, max})` → `{tiles, complete, reason}`. Favorieten = `profile + '?tab=favorites'`. `reason` is `end` (4 rondes onderaan zonder nieuwe tegels), `known` (12 bekende op rij), `max` of `cap` (vangnet na 2000 rondes). Er is géén lage vaste grens: 120 rondes was te weinig voor 686 favorieten (eindreview, 2 dec 2026);
+    - Sinds 1.6.0 (20 dec 2026) ook `stuck` (pagina schuift 5 rondes niet mee, of 20 rondes niets nieuws) en `hidden` (venster bedekt), met `why`. Daarvoor scrolde `ttCollect` door tot het dashboard na 20 minuten opgaf en was alles kwijt. Een volledig bedekt venster is voor de browser verborgen en laadt niets: `ensureVisible` haalt het hooguit twee keer per platform naar voren. `db.ttPartial` = favorieten half gelezen, dan stopt de volgende sync niet bij bekende posts. Dat dit bij Michiel de oorzaak was, is een vermoeden; `why` in de melding moet het uitwijzen.
+    - `collections` en `ttCollections` geven `partial: true` als de lijst half gelezen is: dan alleen aanvullen, nooit iets weghalen of id's afkeuren.
+    - `collections` geeft bij een lege lijst ook `why`. Een lege lijst vervangt `db.igColls` nooit (`db.igCollMiss`); komt de lijst terug, dan zet `deepAt = 0` de volgende sync op grondig.
     - `ttClose`;
     - `bytes` accepteert ook `tiktokcdn(-eu|-us).com`.
     - Sluit Michiel het venster tijdens de sync, dan geeft de extensie foutcode `closed` en opent hij níét stilletjes een nieuw venster (`ttClosed`, gereset door `ttCollections` en `ttClose`).
@@ -187,6 +190,7 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
   - `sync` (de echte app met testdatabase, nagebootste extensie en GitHub; `data.enc` en `thumbs/` worden nooit geserveerd);
   - trage suites (`sync`, `background`) tegelijk in delen: `DEEL=1/4 node tests/run.mjs sync` t/m `4/4`;
   - `times` (tijd per sync-stap);
+  - `stuck` (extensie leest niets of een deel);
   - `save` (sync opslaan: één verzoek, tweede apparaat, oude route, mislukte opslag; nagebootste repo);
   - `order` (opslagvolgorde: `igSeq`, `feedDates`, `sr`, samenvoegen, afgebroken feed);
   - `wall` (nieuwe posts op de wall tijdens een lopende sync);
