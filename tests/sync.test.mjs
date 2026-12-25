@@ -383,8 +383,14 @@ export async function run() {
       await page.evaluate(() => { state.db.posts['tt:999'] = { ...state.db.posts['tt:111'], code: 'tt:999', vid: '999', url: 'https://www.tiktok.com/@acc111/video/999', collections: ['Home'] }; });
       await syncNow(page);
       await page.evaluate(() => { openSettings(); updateSyncUi(); });
+      const half = await page.evaluate(() => document.querySelector('#cStatus').innerHTML);
+      ok(/<b>Home<\/b>: TikTok meldt 3, inspo heeft 2\./.test(half) && /niet weggehaald, want TikTok gaf niet alles terug/.test(half), half);
+      eq(await db(page, () => state.db.posts['tt:999'].collections), ['Home'], 'TikTok gaf minder terug dan gemeld: niets weg');
+      await page.evaluate(() => { const f = window.__mock.ttCollections; window.__mock.ttCollections = async () => { const r = await f(); r.collections[1].count = 1; return r; }; });
+      await syncNow(page, { deep: true });
+      await page.evaluate(() => updateSyncUi());
       const html = await page.evaluate(() => document.querySelector('#cStatus').innerHTML);
-      ok(/<b>Home<\/b>: TikTok meldt 3, inspo heeft 1\./.test(html), html);
+      eq(await db(page, () => state.db.posts['tt:999'].collections), [], 'alles teruggegeven: wel weg');
       ok(/Uit deze collectie gehaald/.test(html), 'weggehaald gemeld: ' + html);
       ok(/https:\/\/www\.tiktok\.com\/@acc111\/video\/999/.test(html) || /tiktok\.com\/@[^"]*\/video\/999/.test(html), 'link naar TikTok: ' + html);
       ok(!/instagram\.com\/p\/tt/.test(html), 'geen Instagram-link voor TikTok');

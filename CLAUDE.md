@@ -40,8 +40,8 @@ Post = { code, type: 'reel'|'p'|'tv', owner, caption, savedAt, takenAt, collecti
 **Opslagdatum (19 dec 2026):** Instagram geeft geen opslagdatum mee, alleen de volgorde. `savedAt` is bij een sync het moment van ontdekken en nooit later te verlagen; gebruik het niet rechtstreeks om te sorteren of te tonen. Gebruik `byNew` (sorteren) en `savedOf` (tonen).
 - `db.igSeq = { t, full, n, tried, codes }`: volgorde van de saved-feed, nieuwste eerst. Samenvoegen: hoogste `t` wint als geheel, nooit per post. `full: false` = de volgende sync leest de hele feed (ook na een import of samenvoeging met onbekende posts). De wekelijkse grondige sync leest altijd alles.
 - `igSeq.top` (20 dec 2026): de eerste drie codes die Instagram de laatste keer gaf; instellingen tonen de accounts. `igSeq.up`: posts die bovenaan stonden en die Instagram niet meer teruggaf; weer in de feed = eruit. Een post uit `up` of zonder plek in de feed komt in `feedDates` nooit boven de nieuwste uit de feed (datum: export, anders publicatiedatum, anders net eronder). `codes` zelf verliest niets.
-- **Instagram-account (v1.1.9, extensie 1.7.0):** `db.igAcct = { id, name, at, mixed, was }`. `igAccount()` vraagt de extensie (`account`: cookie `ds_user_id`, nooit de sessiecookie) welk account is ingelogd (extensie 1.7.1: de naam alleen opvragen als het account nog niet bekend is, en een 429 daarop houdt de sync niet tegen); de eerste keer een bevestiging, automatisch nooit koppelen. `savedPage`, `collections` en `collectionPage` melden `acct`; `sameAcct` weigert elk antwoord van een ander account vóór verwerking. Loskoppelen: "ander Instagram-account" (leeg id, nieuwste `at` wint). Zonder controle (oude extensie) of na een wissel (`mixed`) haalt de sync niets uit Instagram-collecties.
-- `safeToRemove`: hooguit 5 posts en hooguit een kwart van de collectie, of één post als er meer in zitten. Extensie-antwoorden mogen geen veld `id` hebben: dat is het berichtnummer.
+- **Instagram-account (v1.1.9, extensie 1.7.0):** `db.igAcct = { id, name, at, mixed, was }`. `igAccount()` vraagt de extensie (`account`: cookie `ds_user_id`, nooit de sessiecookie) welk account is ingelogd (extensie 1.7.1: de naam alleen opvragen als het account nog niet gekoppeld is, vanaf v1.1.11 ook als hij toen niet doorkwam, en een 429 daarop houdt de sync niet tegen); de eerste keer een bevestiging, automatisch nooit koppelen. `savedPage`, `collections` en `collectionPage` melden `acct`; `sameAcct` weigert elk antwoord van een ander account vóór verwerking. Loskoppelen: "ander Instagram-account" (leeg id, nieuwste `at` wint). Zonder controle (oude extensie) of na een wissel (`mixed`) haalt de sync niets uit Instagram-collecties.
+- `safeToRemove`: hooguit 5 posts en hooguit een kwart van de collectie, of één post als er meer in zitten; niets als Instagram of TikTok minder posts teruggaf dan het meldt (v1.1.11). Extensie-antwoorden mogen geen veld `id` hebben: dat is het berichtnummer.
 - `p.sr`: echte opslagdatum uit een export (`realSaved`, TikTok `Date`); alleen uit velden die dat zeker zijn.
 - `feedDates` schat de rest uit de buren en slaat niets op. Een opnieuw bewaarde post sorteert op feedplek en toont zijn exportdatum.
 
@@ -224,23 +224,18 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - De embed-fallback heeft geen eigen tijdlijn. Video-URL's van Instagram verlopen; de speler haalt ze daarom elke keer vers op (met 20 minuten cache).
 - GitHub Pages bouwt bij elke commit opnieuw (zachte limiet van ongeveer 10 builds per uur). Data en thumbnails komen via de API en raw, dus daar heeft dat geen last van.
 
-## Openstaand (stand 20 dec 2026, avond; hier verder)
-Live: dashboard v1.1.10, extensie 1.7.1.
+## Openstaand (stand 25 dec 2026; hier verder)
+Live: dashboard v1.1.10, extensie 1.7.1. Beide Macs hebben de repo in `~/Projecten/inspo`.
 
-**Klaar:** volgorde klopt (door Michiel bevestigd). De verkeerde volgorde en de afwijkende collecties kwamen vrijwel zeker door een sync met een ander Instagram-account. De drie weggehaalde posts zijn teruggezet met "zet terug". TikTok-sync met de nieuwe extensie liep door in hooguit 4 minuten (eerder 20 minuten vast); niets nieuws, en dat klopt.
-
-**Michiel doet op 21 dec, op zijn werk-pc:**
-1. instagram.com op het goede account zetten en extensie 1.7.1 laden, vóór inspo opengaat (de extensie en de login staan per browser).
-2. Sync → instagram en het account bevestigen. Op 20 dec gaf Instagram hier een 429; bij herhaling een dag wachten.
-3. Later: grondig, met het venster zichtbaar. Daarna een schermafbeelding van instellingen.
-
-**Dan nakijken:** "Laatste TikTok-sync" = 20 dec, kloppen de vijf afwijkende collecties, en staan de teruggezette posts er nog.
+**Grondige Instagram-sync 25 dec geslaagd (9 min, goed account):** volgorde gelijk aan Instagram (eerste vier posts vergeleken). De drie posts van Sound design staan niet meer bij de afwijkingen: terugzetten was terecht. Bij de vijf afwijkende collecties is elk verschil precies het aantal posts dat inspo extra heeft (39, 29, 7, 18 en 2; samen 95 vermeldingen); er ontbreekt niets van Instagram. Laatste TikTok-sync 24 dec.
 
 **Nog te bouwen of te kiezen:**
-- Een extensie ouder dan 1.7.1 controleert het account niet, ook niet bij automatisch syncen. Afvangen in `app.js`: Instagram-sync weigeren of niet automatisch starten zonder accountcontrole.
-- Drie TikTok-beelden worden sinds 14 dec bij elke TikTok-sync opnieuw opgehaald: waarschijnlijk een fotopost waarvan een slide mislukt (`makeSlides` zet dan geen `p.slides`).
-- Melding "Extension context invalidated" vervangen door "Herlaad deze pagina" (komt als de extensie wel en inspo niet is herladen).
-- Posts van het andere account staan nog in inspo en in de vijf collecties: houden of weghalen is Michiels keuze.
+- Die 95 vermeldingen: waarschijnlijk van het andere account, niet bewezen. Uit de collecties halen of houden is Michiels keuze; nooit vanzelf.
+- Op 25 dec zijn twee posts uit een collectie gehaald terwijl Instagram er een niet teruggaf: Michiel kijkt ze na. "Zet terug" werkt tot de volgende grondige sync.
+- De accountnaam komt niet door; instellingen toont het nummer. Opnieuw proberen kan met "ander Instagram-account".
+- Een extensie ouder dan 1.7.1 controleert het account niet, ook niet bij automatisch syncen. Afvangen in `app.js`.
+- Drie TikTok-beelden werden van 14 tot 20 dec bij elke TikTok-sync opnieuw opgehaald: waarschijnlijk een fotopost waarvan een slide mislukt.
+- Melding "Extension context invalidated" vervangen door "Herlaad deze pagina".
 - "Grondig" in het syncmenu doet alleen Instagram; TikTok apart kiezen.
 
 ## Volgende wensen (nog niet gebouwd)

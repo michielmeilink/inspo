@@ -951,8 +951,9 @@ function applyMeta(p, m) {
 }
 // Posts uit een collectie halen alleen na een volledige doorloop die echt iets teruggaf, en niet als het meer dan
 // de helft zou zijn (dan is er eerder iets mis met het lezen): die blijven als "extra" in de controle staan.
-function safeToRemove(nExtra, nLocal, nSeen) {
-  return nExtra > 0 && nSeen > 0 && nExtra <= 5 && (nExtra * 4 <= nLocal || (nExtra === 1 && nLocal > 1));
+// Gaf de bron minder posts terug dan hij meldt (nIg), dan kan een "extra" post juist de ontbrekende zijn: niets weghalen.
+function safeToRemove(nExtra, nLocal, nSeen, nIg) {
+  return nExtra > 0 && nSeen > 0 && !(nIg > nSeen) && nExtra <= 5 && (nExtra * 4 <= nLocal || (nExtra === 1 && nLocal > 1));
 }
 function collCheckHtml(check) {
   if (!check) return 'Collecties zijn nog niet gecontroleerd. Dat gebeurt bij de volgende sync.';
@@ -974,7 +975,7 @@ function collCheckHtml(check) {
     if (r.skipped) return `<li><b>${esc(r.name)}</b>: ${naam} gaf deze collectie niet terug.</li>`;
     const parts = [`${naam} meldt ${r.ig || '?'}, inspo heeft ${r.local}.`];
     if (r.seen != null && r.ig && r.seen < r.ig) parts.push(`${naam} gaf er maar ${r.seen} terug; de rest is waarschijnlijk verwijderd of afgeschermd.`);
-    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam} (te veel om automatisch weg te halen): ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
+    if (r.extra && r.extra.length) parts.push(`In inspo, maar niet meer in deze collectie op ${naam} (${r.ig && r.seen < r.ig ? `niet weggehaald, want ${naam} gaf niet alles terug` : 'te veel om automatisch weg te halen'}): ${r.extra.map(c => link(c, r.src)).join(', ')}.`);
     if (r.removed && r.removed.length) parts.push(`Uit deze collectie gehaald, want niet meer in de collectie op ${naam}: ${r.removed.map(c => link(c, r.src)).join(', ')}. <button type="button" class="text" data-restore="${check.colls.indexOf(r)}">zet terug</button>`);
     return `<li><b>${esc(r.name)}</b>: ${parts.map(x => x.includes('<a') ? x : esc(x)).join(' ')}</li>`;
   }).join('') + '</ul>';
@@ -997,7 +998,7 @@ const acctError = (now) => Object.assign(new Error(`instagram.com staat op een a
 async function igAccount(auto) {
   if (!verGte(ext.version, '1.7.0')) return false;
   const db = state.db, old = db.igAcct;
-  const r = await extCall('account', { known: (old && old.name && old.id) || '' }), now = { id: r.user, name: r.name };
+  const r = await extCall('account', { known: (old && old.id) || '' }), now = { id: r.user, name: r.name };
   if (!now.id) throw new Error('Log in op instagram.com in deze browser en probeer het opnieuw.');
   if (old && old.id) {
     if (old.id !== now.id) throw acctError(now);
@@ -1365,7 +1366,7 @@ async function runSync(opts = {}) {
           row.seen = g.seen.size;
           const extra = local.filter(p => !g.seen.has(p.code));
           // Alleen weghalen met een verse lijst: in de vorige kan een tweede collectie met dezelfde naam ontbreken.
-          if (!sync.stop && !igCollWhy && acctOk && !db.igAcct.mixed && safeToRemove(extra.length, local.length, g.seen.size)) {
+          if (!sync.stop && !igCollWhy && acctOk && !db.igAcct.mixed && safeToRemove(extra.length, local.length, g.seen.size, g.ig)) {
             extra.forEach(p => setColl(p, g.name, false));
             row.removed = extra.map(p => p.code);
             row.local -= extra.length;
@@ -3537,7 +3538,7 @@ async function syncTikTok({ makeThumb, makeSlides, drain, check, incremental, de
     if (complete && !collsPartial && !sync.stop) {   // lijst half gelezen: een tweede collectie met deze naam kan ontbreken
       row.seen = seen.size;
       const extra = mine().filter(p => !seen.has(p.code));
-      if (safeToRemove(extra.length, row.local, seen.size)) {
+      if (safeToRemove(extra.length, row.local, seen.size, g.count)) {
         extra.forEach(p => setColl(p, g.name, false));
         row.removed = extra.map(p => p.vid);
         row.local -= extra.length;
