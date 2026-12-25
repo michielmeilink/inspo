@@ -224,12 +224,24 @@ Code staat in het blok "Bronnen" in `app.js`, vlak voor Render. Instagram-posts 
 - De embed-fallback heeft geen eigen tijdlijn. Video-URL's van Instagram verlopen; de speler haalt ze daarom elke keer vers op (met 20 minuten cache).
 - GitHub Pages bouwt bij elke commit opnieuw (zachte limiet van ongeveer 10 builds per uur). Data en thumbnails komen via de API en raw, dus daar heeft dat geen last van.
 
-## Openstaand (20 dec 2026, hier verder)
-1. **Opgelost: nieuwste Instagram-post ontbrak, zes andere stonden erboven.** Na een sync met het goede account open klopte de volgorde (door Michiel bevestigd). Vrijwel zeker las een eerdere sync een ander account: een post die op het goede account gewoon bewaard is, heette toen "niet meer in deze collectie". Vanaf v1.1.9 controleert de sync het account.
-2. **Vijf collecties weken sterk af** op 20 dec: waarschijnlijk dezelfde oorzaak. Nakijken bij de eerstvolgende grondige sync.
-3. **Drie posts onterecht uit een collectie gehaald** (grondige sync 13:30): knop "zet terug" staat vanaf v1.1.9 in de collectiecontrole bij instellingen. Doen vóór de volgende grondige sync, want die overschrijft `db.collCheck`.
-   - Posts van het andere account staan nog in inspo en in de vijf collecties. Houden of weghalen: keuze van Michiel.
-4. **TikTok met extensie 1.6.0 is nog niet getest**; laatste geslaagde sync 18 dec. "Grondig" in het syncmenu doet alleen Instagram; TikTok apart kiezen.
+## Openstaand (stand 20 dec 2026, avond; hier verder)
+Live: dashboard v1.1.10, extensie 1.7.1.
+
+**Klaar:** volgorde klopt (door Michiel bevestigd). De verkeerde volgorde en de afwijkende collecties kwamen vrijwel zeker door een sync met een ander Instagram-account. De drie weggehaalde posts zijn teruggezet met "zet terug". TikTok-sync met de nieuwe extensie liep door in hooguit 4 minuten (eerder 20 minuten vast); niets nieuws, en dat klopt.
+
+**Michiel doet op 21 dec, op zijn werk-pc:**
+1. instagram.com op het goede account zetten en extensie 1.7.1 laden, vóór inspo opengaat (de extensie en de login staan per browser).
+2. Sync → instagram en het account bevestigen. Op 20 dec gaf Instagram hier een 429; bij herhaling een dag wachten.
+3. Later: grondig, met het venster zichtbaar. Daarna een schermafbeelding van instellingen.
+
+**Dan nakijken:** "Laatste TikTok-sync" = 20 dec, kloppen de vijf afwijkende collecties, en staan de teruggezette posts er nog.
+
+**Nog te bouwen of te kiezen:**
+- Een extensie ouder dan 1.7.1 controleert het account niet, ook niet bij automatisch syncen. Afvangen in `app.js`: Instagram-sync weigeren of niet automatisch starten zonder accountcontrole.
+- Drie TikTok-beelden worden sinds 14 dec bij elke TikTok-sync opnieuw opgehaald: waarschijnlijk een fotopost waarvan een slide mislukt (`makeSlides` zet dan geen `p.slides`).
+- Melding "Extension context invalidated" vervangen door "Herlaad deze pagina" (komt als de extensie wel en inspo niet is herladen).
+- Posts van het andere account staan nog in inspo en in de vijf collecties: houden of weghalen is Michiels keuze.
+- "Grondig" in het syncmenu doet alleen Instagram; TikTok apart kiezen.
 
 ## Volgende wensen (nog niet gebouwd)
 - **YouTube**: *Later bekijken* zit niet in de API, wel in Google Takeout (CSV). Eigen playlists kunnen via `playlists?mine=true`.
