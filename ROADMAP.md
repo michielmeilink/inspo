@@ -2,10 +2,11 @@
 
 Houd de vormgeving minimalistisch en geef de beelden alle ruimte. De vinkjes geven aan wat op de testbranch is gebouwd. Versie 1.1 staat nog niet live.
 
-## Eerst thuis testen
+## Thuistest 1.1 — 19 december 2026
 
-- [ ] Volg [de testinstructies](TESTEN.md) en probeer versie 1.1 met je eigen bibliotheek.
-- [ ] Vergelijk het afspelen van dezelfde Instagram-, TikTok- en YouTube-video’s in de preview en op de live site. De sync-extensie is in de lokale preview niet actief. De oorzaak van de gemelde afspeelproblemen is nog niet vastgesteld.
+- [x] Versie 1.1 met de eigen bibliotheek getest.
+- [x] Afgekapt beeld bij Instagram-reels in de [lokale preview](TESTEN.md) hersteld met de eigen speler. Liggende en staande video's getest.
+- [ ] Vergelijk het afspelen van dezelfde Instagram-, TikTok- en YouTube-video’s in de preview en op de live site. De lokale TikTok-speler gaf foutcode `2005` (te veel verzoeken) bij een openbare voorbeeldvideo. De aanleiding is nog onbekend.
 
 ## Prioriteiten na de thuistest
 
